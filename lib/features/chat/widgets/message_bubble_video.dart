@@ -25,6 +25,9 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
     with SingleTickerProviderStateMixin {
   late AnimationController _scaleController;
   bool _isPressed = false;
+  Future<void>? _refreshInFlight;
+  bool _thumbnailAccessRetried = false;
+  int _thumbnailGeneration = 0;
 
   // 流程逻辑：`initState` 先建立依赖和监听器，再启动异步任务；重复调用必须复用已有状态，失败时释放已建立的资源。
   @override
@@ -37,6 +40,12 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
       upperBound: 1.0,
       value: 1.0,
     );
+    if (_needsPrivateAccess(widget.message)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_needsPrivateAccess(_latestMessage())) return;
+        unawaited(_refreshPrivateMedia(evictThumbnail: true));
+      });
+    }
   }
 
   @override
@@ -107,12 +116,119 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
     _scaleController.forward();
   }
 
+  bool _hasLocalVideo(MessageItem message) {
+    final localPath = message.localPath;
+    return !PlatformUtils.isWeb &&
+        ChatMediaCacheManager.isLocalPath(localPath) &&
+        File(localPath!).existsSync();
+  }
+
+  bool _urlUnusable(String? rawUrl) {
+    final url = rawUrl?.trim() ?? '';
+    if (url.isEmpty) return true;
+    if (!PlatformUtils.isWeb && ChatMediaCacheManager.isLocalPath(url)) {
+      return !File(url).existsSync();
+    }
+    return false;
+  }
+
+  bool _hasAccessSignature(String? rawUrl) {
+    final uri = Uri.tryParse(rawUrl?.trim() ?? '');
+    return uri?.queryParameters.keys.any(
+          (key) => key.toLowerCase() == 'x-amz-signature',
+        ) ??
+        false;
+  }
+
+  bool _privateVideoNeedsAccess(MessageItem message) {
+    if (_hasLocalVideo(message)) return false;
+    final mediaId = message.mediaId?.trim() ?? '';
+    if (mediaId.isEmpty) return _urlUnusable(message.mediaUrl);
+    return _urlUnusable(message.mediaUrl) ||
+        !_hasAccessSignature(message.mediaUrl);
+  }
+
+  bool _needsPrivateAccess(MessageItem message) {
+    final mediaId = message.mediaId?.trim() ?? '';
+    final thumbnailMediaId = message.thumbnailMediaId?.trim() ?? '';
+    if (mediaId.isEmpty && thumbnailMediaId.isEmpty) return false;
+    final videoMissing =
+        mediaId.isNotEmpty && _privateVideoNeedsAccess(message);
+    final thumbnailMissing = thumbnailMediaId.isNotEmpty &&
+        (_urlUnusable(message.thumbnail) ||
+            !_hasAccessSignature(message.thumbnail));
+    return videoMissing || thumbnailMissing;
+  }
+
+  MessageItem _latestMessage() {
+    final chatId = widget.message.chatId;
+    if (chatId.isEmpty) return widget.message;
+    try {
+      final messages = ProviderScope.containerOf(context, listen: false)
+          .read(messageListProvider(chatId));
+      for (final message in messages) {
+        if (message.id == widget.message.id) return message;
+      }
+    } catch (error) {
+      debugPrint('[Video] read latest message failed: $error');
+    }
+    return widget.message;
+  }
+
+  Future<void> _evictThumbnail(MessageItem message) async {
+    final thumbnailMediaId = message.thumbnailMediaId?.trim() ?? '';
+    await ChatMediaCacheManager.evictImage(
+      cacheKey:
+          thumbnailMediaId.isNotEmpty ? 'media:$thumbnailMediaId' : null,
+      url: message.thumbnail,
+    );
+  }
+
+  Future<void> _refreshPrivateMedia({bool evictThumbnail = false}) {
+    final existing = _refreshInFlight;
+    if (existing != null) return existing;
+    final future = _refreshPrivateMediaBody(evictThumbnail: evictThumbnail);
+    _refreshInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_refreshInFlight, future)) {
+        _refreshInFlight = null;
+      }
+    });
+  }
+
+  Future<void> _refreshPrivateMediaBody({required bool evictThumbnail}) async {
+    final chatId = widget.message.chatId;
+    if (chatId.isEmpty) return;
+    try {
+      if (evictThumbnail) {
+        await _evictThumbnail(_latestMessage());
+        if (!mounted) return;
+      }
+      await ProviderScope.containerOf(context, listen: false)
+          .read(messageListProvider(chatId).notifier)
+          .refreshPrivateMediaAccess(forceRefresh: true);
+      if (!mounted) return;
+      setState(() => _thumbnailGeneration++);
+    } catch (error) {
+      debugPrint('[Video] refresh access failed: $error');
+    }
+  }
+
   Future<void> _playVideo() async {
-    final localPath = widget.message.localPath;
+    var message = _latestMessage();
+    if (_privateVideoNeedsAccess(message)) {
+      await _refreshPrivateMedia(
+        evictThumbnail: _urlUnusable(message.thumbnail) ||
+            !_hasAccessSignature(message.thumbnail),
+      );
+      if (!mounted) return;
+      message = _latestMessage();
+    }
+    final localPath = message.localPath;
     final canUseLocalPath = !PlatformUtils.isWeb &&
         ChatMediaCacheManager.isLocalPath(localPath) &&
         File(localPath!).existsSync();
-    final videoUrl = canUseLocalPath ? localPath : widget.message.mediaUrl;
+    final videoUrl = canUseLocalPath ? localPath : message.mediaUrl;
     if (videoUrl == null || videoUrl.isEmpty) return;
 
     // 判断是本地文件还是网络 URL
@@ -121,6 +237,7 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
     var fullUrl =
         isLocal ? videoUrl : ChatMediaCacheManager.normalizeUrl(videoUrl);
     if (fullUrl.isEmpty) return;
+    if (isLocal && !File(fullUrl).existsSync()) return;
     if (!PlatformUtils.isWeb && !isLocal && fullUrl.startsWith('http')) {
       try {
         final cached =
@@ -147,6 +264,8 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
             videoUrl: fullUrl,
             isLocal: isLocal,
             thumbnailUrl: thumbnailUrl,
+            chatId: message.chatId,
+            messageId: message.id,
           );
         },
         transitionsBuilder: (context, animation, secondaryAnimation, child) {
@@ -325,7 +444,7 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
                 : 280;
 
         return CachedNetworkImage(
-          key: ValueKey<String>(imageUrl),
+          key: ValueKey<String>('$imageUrl#$_thumbnailGeneration'),
           imageUrl: imageUrl,
           cacheKey: widget.message.thumbnailMediaId?.trim().isNotEmpty == true
               ? 'media:${widget.message.thumbnailMediaId!.trim()}'
@@ -341,7 +460,15 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
           fadeInDuration: const Duration(milliseconds: 200),
           fadeOutDuration: const Duration(milliseconds: 200),
           placeholder: (_, __) => _buildPlaceholder(),
-          errorWidget: (_, __, ___) => _buildPlaceholder(),
+          errorWidget: (_, __, ___) {
+            if (!_thumbnailAccessRetried &&
+                (widget.message.thumbnailMediaId?.trim().isNotEmpty ??
+                    false)) {
+              _thumbnailAccessRetried = true;
+              unawaited(_refreshPrivateMedia(evictThumbnail: true));
+            }
+            return _buildPlaceholder();
+          },
         );
       },
     );

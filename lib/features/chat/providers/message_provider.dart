@@ -32,6 +32,8 @@ import '../../../core/services/performance_trace_service.dart';
 import '../../../core/services/media_cache_manager.dart';
 import '../../../core/services/s3_direct_upload_service.dart';
 import '../../../core/utils/image_compress_util.dart';
+import '../../../core/utils/outgoing_media_format.dart';
+import '../../../core/utils/outgoing_media_normalizer.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../../../core/services/storage/isar_service.dart';
 import '../../../shared/widgets/avatar_widget.dart';
@@ -62,6 +64,33 @@ String _messageProviderText({
 
 String _messageProviderSelfName() =>
     _messageProviderText(zhCN: '我', zhTW: '我', en: 'Me');
+
+String _outgoingConversionMessage(
+  OutgoingMediaConversionException error, {
+  required bool image,
+}) {
+  if (error.converterMissing) {
+    return _messageProviderText(
+      zhCN: '当前安装包缺少格式转换组件，请更新 Windows 客户端后再试',
+      zhTW: '目前安裝包缺少格式轉換元件，請更新 Windows 用戶端後再試',
+      en: 'This Windows build is missing the media converter. Update the app and try again.',
+    );
+  }
+  return _messageProviderText(
+    zhCN: image ? '这张图片无法转换成可发送的格式' : '这个视频无法转换成可发送的格式',
+    zhTW: image ? '這張圖片無法轉換成可傳送的格式' : '這個影片無法轉換成可傳送的格式',
+    en: image
+        ? 'This image could not be converted to a supported format.'
+        : 'This video could not be converted to a supported format.',
+  );
+}
+
+String _extensionOfMediaPath(String path) {
+  final name = path.split(RegExp(r'[/\\]')).last;
+  final dot = name.lastIndexOf('.');
+  if (dot <= 0 || dot == name.length - 1) return '';
+  return name.substring(dot + 1).toLowerCase();
+}
 
 String _messageProviderLocationLabel() =>
     _messageProviderText(zhCN: '位置', zhTW: '位置', en: 'Location');
@@ -2131,6 +2160,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
   bool _isRefreshingPrivateMedia = false;
   bool _privateMediaRefreshPending = false;
   bool _privateMediaForceRefreshPending = false;
+  int _privateMediaRefreshEpoch = 0;
   Timer? _readReceiptTimer;
   int _pendingReadReceiptSeq = 0;
   final Map<String, api.Message> _pendingWebSocketMessages =
@@ -2216,18 +2246,36 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
   }
 
   /// 聊天图片空白时由气泡组件主动换签，不等 5 分钟周期。
+  ///
+  /// 已有换签在进行时，这次调用会等到包含本次请求的那一轮结束，
+  /// 避免气泡读到还没写回的空地址。
   Future<void> refreshPrivateMediaAccess({
     bool forceRefresh = true,
   }) async {
     if (!mounted) return;
     _privateMediaRefreshDebounce?.cancel();
-    await _refreshPrivateMediaAccess(forceRefresh: forceRefresh);
+    final epoch = _privateMediaRefreshEpoch;
+    if (_isRefreshingPrivateMedia) {
+      _privateMediaRefreshPending = true;
+      _privateMediaForceRefreshPending |= forceRefresh;
+    } else {
+      await _refreshPrivateMediaAccess(forceRefresh: forceRefresh);
+    }
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+    while (mounted &&
+        _privateMediaRefreshEpoch == epoch &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    }
   }
 
   Future<void> _refreshPrivateMediaAccess({
     bool forceRefresh = false,
   }) async {
-    if (!mounted) return;
+    if (!mounted) {
+      _privateMediaRefreshEpoch++;
+      return;
+    }
     if (_isRefreshingPrivateMedia) {
       _privateMediaRefreshPending = true;
       _privateMediaForceRefreshPending |= forceRefresh;
@@ -2241,7 +2289,10 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
       if (mediaID.isNotEmpty) mediaIDs.add(mediaID);
       if (thumbnailMediaID.isNotEmpty) mediaIDs.add(thumbnailMediaID);
     }
-    if (mediaIDs.isEmpty) return;
+    if (mediaIDs.isEmpty) {
+      _privateMediaRefreshEpoch++;
+      return;
+    }
 
     _isRefreshingPrivateMedia = true;
     final resolved = <String, String>{};
@@ -2308,9 +2359,11 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
         final pendingForceRefresh = _privateMediaForceRefreshPending;
         _privateMediaRefreshPending = false;
         _privateMediaForceRefreshPending = false;
-        _schedulePrivateMediaRefresh(
-          forceRefresh: pendingForceRefresh,
+        unawaited(
+          _refreshPrivateMediaAccess(forceRefresh: pendingForceRefresh),
         );
+      } else {
+        _privateMediaRefreshEpoch++;
       }
     }
   }
@@ -4388,8 +4441,34 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
 
     try {
       String uploadPath = localPath;
+      try {
+        uploadPath = await OutgoingMediaNormalizer().normalizeImagePath(
+          localPath,
+          convertCameraOriginals: PlatformUtils.isWindows,
+          windowsConverterRequired: PlatformUtils.isWindows,
+        );
+      } on OutgoingMediaConversionException catch (error) {
+        debugPrint('[Image] Normalize failed: $error');
+        _updateMessageStatus(
+          localId,
+          MessageStatus.failed,
+          notifyFailure: false,
+        );
+        if (notifyFailure) {
+          _onSendFailure?.call(
+            _outgoingConversionMessage(error, image: true),
+          );
+        }
+        return false;
+      }
+      if (uploadPath != localPath && mounted) {
+        state = state.map((item) {
+          if (item.id != localId) return item;
+          return item.copyWith(mediaUrl: uploadPath, localPath: uploadPath);
+        }).toList();
+      }
       if (!skipCompress) {
-        uploadPath = await ImageCompressUtil.compressImage(localPath);
+        uploadPath = await ImageCompressUtil.compressImage(uploadPath);
       }
 
       final file = File(uploadPath);
@@ -4584,9 +4663,26 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     String? mediaGroupId,
     bool notifyFailure = true,
   }) async {
+    late final NormalizedOutgoingImage normalized;
+    try {
+      normalized = await OutgoingMediaNormalizer().normalizeImageBytes(
+        bytes,
+        extension: ext,
+        convertCameraOriginals: PlatformUtils.isWindows,
+        windowsConverterRequired: PlatformUtils.isWindows,
+      );
+    } on OutgoingMediaConversionException catch (error) {
+      debugPrint('[Image] Normalize bytes failed: $error');
+      if (notifyFailure) {
+        _onSendFailure?.call(_outgoingConversionMessage(error, image: true));
+      }
+      return false;
+    }
+    final uploadBytes = normalized.bytes;
+    final uploadExt = normalized.extension;
     final localId = _uuid.v4();
 
-    final base64Str = 'data:image/$ext;base64,${base64Encode(bytes)}';
+    final base64Str = 'data:image/$uploadExt;base64,${base64Encode(uploadBytes)}';
 
     final message = MessageItem(
       id: localId,
@@ -4607,9 +4703,10 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     state = [message, ...state];
 
     try {
-      final normalizedExt = ext.trim().toLowerCase().replaceFirst('.', '');
-      final safeExt = normalizedExt.isEmpty ? 'png' : normalizedExt;
-      final mimeType = _getMimeType(safeExt);
+      final safeExt = uploadExt.isEmpty ? 'png' : uploadExt;
+      final mimeType = normalized.mimeType.isNotEmpty
+          ? normalized.mimeType
+          : _getMimeType(safeExt);
       final uploadFileName =
           'paste_${DateTime.now().millisecondsSinceEpoch}.$safeExt';
       final directResult = await _s3DirectUpload.tryUpload(
@@ -4617,7 +4714,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
         category: 'image',
         fileName: uploadFileName,
         mimeType: mimeType,
-        bytes: bytes,
+        bytes: uploadBytes,
         onProgress: (sent, total) {
           if (total > 0) _updateUploadProgress(localId, sent / total);
         },
@@ -4633,7 +4730,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
         final formData = FormData.fromMap({
           'client_request_id': localId,
           'file': MultipartFile.fromBytes(
-            bytes,
+            uploadBytes,
             filename: uploadFileName,
             contentType: DioMediaType.parse(mimeType),
           ),
@@ -4670,7 +4767,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
       final uploadedWidth = (uploadResponse.data!['width'] as num?)?.toInt();
       final uploadedHeight = (uploadResponse.data!['height'] as num?)?.toInt();
       final uploadedSize =
-          (uploadResponse.data!['size'] as num?)?.toInt() ?? bytes.length;
+          (uploadResponse.data!['size'] as num?)?.toInt() ?? uploadBytes.length;
       final uploadedMimeType =
           uploadResponse.data!['mime_type']?.toString().trim();
 
@@ -4943,6 +5040,38 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     state = [message, ...state];
     Future.microtask(() => _saveMessagesToLocal([message]));
 
+    if (PlatformUtils.isWindows &&
+        OutgoingMediaFormat.isConvertibleVideoExtension(
+          _extensionOfMediaPath(localPath),
+        )) {
+      try {
+        final converted = await OutgoingMediaNormalizer().normalizeVideoPath(
+          localPath,
+          windowsConverterRequired: true,
+        );
+        if (converted != localPath) {
+          localPath = converted;
+          if (mounted) {
+            state = state.map((msg) {
+              if (msg.id != localId) return msg;
+              return msg.copyWith(mediaUrl: converted, localPath: converted);
+            }).toList();
+          }
+        }
+      } on OutgoingMediaConversionException catch (error) {
+        debugPrint('[Video] Normalize failed: $error');
+        _updateMessageStatus(
+          localId,
+          MessageStatus.failed,
+          notifyFailure: false,
+        );
+        _onSendFailure?.call(
+          _outgoingConversionMessage(error, image: false),
+        );
+        return;
+      }
+    }
+
     // Generate the local thumbnail asynchronously and update the optimistic message once ready.
     String? localThumbnail = thumbnail;
     if (localThumbnail == null) {
@@ -5126,6 +5255,37 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     int burnAfterSeconds = 0,
     bool anonymous = false,
   }) async {
+    final sourceExt = fileName.contains('.')
+        ? fileName.split('.').last.toLowerCase()
+        : 'mp4';
+    if (PlatformUtils.isWindows &&
+        OutgoingMediaFormat.isConvertibleVideoExtension(sourceExt)) {
+      try {
+        final tempDir = await getTemporaryDirectory();
+        final input = File(
+          '${tempDir.path}${Platform.pathSeparator}nuanlin-video-src-${DateTime.now().microsecondsSinceEpoch}.$sourceExt',
+        );
+        await input.writeAsBytes(bytes, flush: true);
+        final output = await OutgoingMediaNormalizer().normalizeVideoPath(
+          input.path,
+          windowsConverterRequired: true,
+        );
+        await sendVideoMessage(
+          output,
+          duration: duration,
+          burnAfterRead: burnAfterRead,
+          burnAfterSeconds: burnAfterSeconds,
+          anonymous: anonymous,
+        );
+      } on OutgoingMediaConversionException catch (error) {
+        debugPrint('[Video] Normalize bytes failed: $error');
+        _onSendFailure?.call(
+          _outgoingConversionMessage(error, image: false),
+        );
+      }
+      return;
+    }
+
     final localId = _uuid.v4();
     final fileSize = bytes.length;
     final ext =
@@ -5564,6 +5724,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     switch (ext) {
       case 'jpg':
       case 'jpeg':
+      case 'jfif':
         return 'image/jpeg';
       case 'png':
         return 'image/png';
@@ -6349,8 +6510,19 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
   }) async {
     try {
       String uploadPath = localPath;
+      try {
+        uploadPath = await OutgoingMediaNormalizer().normalizeImagePath(
+          localPath,
+          convertCameraOriginals: PlatformUtils.isWindows,
+          windowsConverterRequired: PlatformUtils.isWindows,
+        );
+      } on OutgoingMediaConversionException catch (error) {
+        debugPrint('[Image] Edit normalize failed: $error');
+        _onSendFailure?.call(_outgoingConversionMessage(error, image: true));
+        return false;
+      }
       if (!skipCompress) {
-        uploadPath = await ImageCompressUtil.compressImage(localPath);
+        uploadPath = await ImageCompressUtil.compressImage(uploadPath);
       }
 
       final file = File(uploadPath);

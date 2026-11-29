@@ -7,10 +7,16 @@ class DesktopDropAttachment {
   static const Set<String> imageExtensions = {
     'jpg',
     'jpeg',
+    'jfif',
     'png',
     'gif',
     'webp',
     'bmp',
+    'tif',
+    'tiff',
+    'heic',
+    'heif',
+    'avif',
   };
   static const Set<String> videoExtensions = {
     'mp4',
@@ -19,6 +25,14 @@ class DesktopDropAttachment {
     'mkv',
     'm4v',
     'webm',
+    'wmv',
+    'asf',
+    'flv',
+    'mpeg',
+    'mpg',
+    '3gp',
+    'ts',
+    'm2ts',
   };
 
   final String path;

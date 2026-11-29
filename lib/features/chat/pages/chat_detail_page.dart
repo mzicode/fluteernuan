@@ -79,6 +79,7 @@ import '../utils/message_revoke_policy.dart';
 import '../utils/message_read_visibility.dart';
 import '../../../core/utils/clipboard_image.dart';
 import '../../../core/utils/image_compress_util.dart';
+import '../../../core/utils/outgoing_media_format.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../pages/favorite_messages_page.dart';
 import '../pages/message_detail_page.dart';

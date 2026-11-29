@@ -413,7 +413,7 @@ extension _ChatDetailMediaImageActions on _ChatDetailPageState {
   }
 
   bool _isVideoExt(String ext) {
-    return ['mp4', 'mov', 'avi', 'm4v', 'webm'].contains(ext);
+    return OutgoingMediaFormat.isDirectVideoExtension(ext);
   }
 
   void _warnSkippedMedia(int failedCount) {
@@ -545,20 +545,9 @@ extension _ChatDetailMediaImageActions on _ChatDetailPageState {
     final result = await FilePicker.platform.pickFiles(
       allowMultiple: true,
       type: FileType.custom,
-      allowedExtensions: const [
-        'jpg',
-        'jpeg',
-        'png',
-        'gif',
-        'webp',
-        'heic',
-        'heif',
-        'mp4',
-        'm4v',
-        'mov',
-        'avi',
-        'webm',
-      ],
+      allowedExtensions: PlatformUtils.isWindows
+          ? OutgoingMediaFormat.windowsPickerExtensions
+          : OutgoingMediaFormat.directPickerExtensions,
     );
 
     if (result == null || result.files.isEmpty) return;
@@ -603,7 +592,9 @@ extension _ChatDetailMediaImageActions on _ChatDetailPageState {
         }
 
         final size = await file.length();
-        if (_isVideoExt(ext)) {
+        if (_isVideoExt(ext) ||
+            (PlatformUtils.isWindows &&
+                OutgoingMediaFormat.isConvertibleVideoExtension(ext))) {
           if (size > maxVideoSize) {
             if (mounted) {
               this._showFileSizeExceededDialog(

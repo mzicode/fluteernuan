@@ -100,6 +100,11 @@ jobs:
           if (-not (Test-Path -LiteralPath $exe)) { throw "Release exe was not produced: $exe" }
           Get-Item -LiteralPath $exe | Format-List FullName, Length, LastWriteTime
 
+      - name: Stage FFmpeg for media conversion
+        if: success()
+        shell: pwsh
+        run: ./tool/windows/stage_ffmpeg.ps1 -ReleaseDir build/windows/x64/runner/Release
+
       - name: Collect CMake diagnostics
         if: failure()
         shell: pwsh
@@ -138,6 +143,11 @@ jobs:
           if (-not (Test-Path -LiteralPath $exe)) {
             Write-Host 'Release exe missing; skipping portable zip'
             exit 0
+          }
+          $ffmpeg = 'build/windows/x64/runner/Release/ffmpeg.exe'
+          $ffprobe = 'build/windows/x64/runner/Release/ffprobe.exe'
+          if (-not (Test-Path -LiteralPath $ffmpeg) -or -not (Test-Path -LiteralPath $ffprobe)) {
+            throw 'ffmpeg.exe and ffprobe.exe must be staged before packaging'
           }
           $outputDir = Join-Path $PWD 'dist/windows-installer'
           New-Item -ItemType Directory -Force -Path $outputDir | Out-Null

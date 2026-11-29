@@ -71,8 +71,10 @@ extension _ChatDetailMediaActions on _ChatDetailPageState {
           decodedImage.dispose();
         } catch (error) {
           debugPrint('[DesktopDrop] Image decode failed for $path: $error');
-          unreadableCount++;
-          continue;
+          if (!OutgoingMediaFormat.isConvertibleImageExtension(extension)) {
+            unreadableCount++;
+            continue;
+          }
         }
       }
 

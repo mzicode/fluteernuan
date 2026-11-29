@@ -39,5 +39,13 @@ void main() {
       ),
       '.webp',
     );
+    expect(
+      detectImageFileExtension(Uint8List.fromList(<int>[0x42, 0x4d, 0x00])),
+      '.bmp',
+    );
+    final heic = Uint8List(12);
+    heic.setRange(4, 8, 'ftyp'.codeUnits);
+    heic.setRange(8, 12, 'heic'.codeUnits);
+    expect(detectImageFileExtension(heic), '.heic');
   });
 }

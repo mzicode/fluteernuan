@@ -20,11 +20,15 @@ class _VideoPlayerPage extends StatefulWidget {
   final String videoUrl;
   final bool isLocal;
   final String? thumbnailUrl;
+  final String? chatId;
+  final String? messageId;
 
   const _VideoPlayerPage({
     required this.videoUrl,
     this.isLocal = false,
     this.thumbnailUrl,
+    this.chatId,
+    this.messageId,
   });
 
   @override
@@ -45,11 +49,16 @@ class _VideoPlayerPageState extends State<_VideoPlayerPage>
   bool _isSaving = false;
   bool _isSaved = false;
   bool _hasController = false;
+  late String _activeUrl;
+  late bool _activeIsLocal;
+  bool _accessRetried = false;
 
   // 流程逻辑：`initState` 先建立依赖和监听器，再启动异步任务；重复调用必须复用已有状态，失败时释放已建立的资源。
   @override
   void initState() {
     super.initState();
+    _activeUrl = widget.videoUrl;
+    _activeIsLocal = widget.isLocal;
     _initializeVideo();
     unawaited(
       SystemChrome.setPreferredOrientations(messageVideoPlaybackOrientations),
@@ -79,13 +88,13 @@ class _VideoPlayerPageState extends State<_VideoPlayerPage>
     final viewType = PlatformUtils.isAndroid
         ? VideoViewType.platformView
         : VideoViewType.textureView;
-    final controller = widget.isLocal && !PlatformUtils.isWeb
+    final controller = _activeIsLocal && !PlatformUtils.isWeb
         ? VideoPlayerController.file(
-            File(widget.videoUrl),
+            File(_activeUrl),
             viewType: viewType,
           )
         : VideoPlayerController.networkUrl(
-            Uri.parse(widget.videoUrl),
+            Uri.parse(_activeUrl),
             viewType: viewType,
           );
     _controller = controller;
@@ -121,10 +130,54 @@ class _VideoPlayerPageState extends State<_VideoPlayerPage>
       }
     } catch (e) {
       debugPrint('视频初始化失败: $e');
+      if (mounted &&
+          identical(_controller, controller) &&
+          !_accessRetried &&
+          await _refreshPlayableUrl()) {
+        _accessRetried = true;
+        if (!mounted) return;
+        await _initializeVideo();
+        return;
+      }
       if (mounted && identical(_controller, controller)) {
         setState(() => _hasError = true);
       }
     }
+  }
+
+  Future<bool> _refreshPlayableUrl() async {
+    final chatId = widget.chatId?.trim() ?? '';
+    final messageId = widget.messageId?.trim() ?? '';
+    if (chatId.isEmpty || messageId.isEmpty) return false;
+    try {
+      final container = ProviderScope.containerOf(context, listen: false);
+      await container
+          .read(messageListProvider(chatId).notifier)
+          .refreshPrivateMediaAccess(forceRefresh: true);
+      if (!mounted) return false;
+      final messages = container.read(messageListProvider(chatId));
+      for (final message in messages) {
+        if (message.id != messageId) continue;
+        final localPath = message.localPath?.trim() ?? '';
+        final hasLocalFile = localPath.isNotEmpty &&
+            !PlatformUtils.isWeb &&
+            ChatMediaCacheManager.isLocalPath(localPath) &&
+            File(localPath).existsSync();
+        final raw = hasLocalFile ? localPath : (message.mediaUrl?.trim() ?? '');
+        if (raw.isEmpty) return false;
+        final local = !PlatformUtils.isWeb &&
+            ChatMediaCacheManager.isLocalPath(raw) &&
+            File(raw).existsSync();
+        final next = local ? raw : ChatMediaCacheManager.normalizeUrl(raw);
+        if (next.isEmpty || next == _activeUrl) return false;
+        _activeUrl = next;
+        _activeIsLocal = local;
+        return true;
+      }
+    } catch (error) {
+      debugPrint('视频地址刷新失败: $error');
+    }
+    return false;
   }
 
   @override
@@ -327,9 +380,11 @@ class _VideoPlayerPageState extends State<_VideoPlayerPage>
                   if (_hasError)
                     Center(
                       child: GestureDetector(
-                        onTap: () {
+                        onTap: () async {
+                          await _refreshPlayableUrl();
+                          if (!mounted) return;
                           setState(() => _hasError = false);
-                          _initializeVideo();
+                          await _initializeVideo();
                         },
                         child: Column(
                           mainAxisSize: MainAxisSize.min,

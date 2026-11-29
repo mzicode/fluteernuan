@@ -9,22 +9,46 @@ import 'dart:typed_data';
 /// The byte signature is authoritative. The source name is only a fallback for
 /// formats whose short header is not available.
 String detectImageFileExtension(Uint8List bytes, {String? source}) {
-  if (_startsWith(bytes, const <int>[0xff, 0xd8, 0xff])) return '.jpg';
+  final signature = imageSignatureExtension(bytes);
+  if (signature != null) return '.$signature';
+
+  final fallback = _extensionFromSource(source);
+  return fallback ?? '.jpg';
+}
+
+/// Lowercase extension without a leading dot, or null when the header is not
+/// a known image signature. Callers must not treat null as JPEG.
+String? imageSignatureExtension(Uint8List bytes) {
+  if (_startsWith(bytes, const <int>[0xff, 0xd8, 0xff])) return 'jpg';
   if (_startsWith(
     bytes,
     const <int>[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
   )) {
-    return '.png';
+    return 'png';
   }
   if (_asciiAt(bytes, 0, 'GIF87a') || _asciiAt(bytes, 0, 'GIF89a')) {
-    return '.gif';
+    return 'gif';
   }
   if (_asciiAt(bytes, 0, 'RIFF') && _asciiAt(bytes, 8, 'WEBP')) {
-    return '.webp';
+    return 'webp';
+  }
+  if (bytes.length >= 2 && bytes[0] == 0x42 && bytes[1] == 0x4d) {
+    return 'bmp';
+  }
+  if (bytes.length >= 4 &&
+      ((bytes[0] == 0x49 &&
+              bytes[1] == 0x49 &&
+              bytes[2] == 0x2a &&
+              bytes[3] == 0x00) ||
+          (bytes[0] == 0x4d &&
+              bytes[1] == 0x4d &&
+              bytes[2] == 0x00 &&
+              bytes[3] == 0x2a))) {
+    return 'tiff';
   }
   if (bytes.length >= 12 && _asciiAt(bytes, 4, 'ftyp')) {
     final brand = String.fromCharCodes(bytes.sublist(8, 12)).toLowerCase();
-    if (brand == 'avif' || brand == 'avis') return '.avif';
+    if (brand == 'avif' || brand == 'avis') return 'avif';
     if (<String>{
       'heic',
       'heix',
@@ -35,12 +59,10 @@ String detectImageFileExtension(Uint8List bytes, {String? source}) {
       'mif1',
       'msf1',
     }.contains(brand)) {
-      return '.heic';
+      return 'heic';
     }
   }
-
-  final fallback = _extensionFromSource(source);
-  return fallback ?? '.jpg';
+  return null;
 }
 
 bool _startsWith(Uint8List bytes, List<int> signature) {
@@ -81,6 +103,7 @@ String? _normalizeExtension(String value) {
   switch (value.toLowerCase()) {
     case 'jpg':
     case 'jpeg':
+    case 'jfif':
       return '.jpg';
     case 'png':
       return '.png';
@@ -93,6 +116,11 @@ String? _normalizeExtension(String value) {
     case 'heic':
     case 'heif':
       return '.heic';
+    case 'bmp':
+      return '.bmp';
+    case 'tif':
+    case 'tiff':
+      return '.tiff';
     default:
       return null;
   }

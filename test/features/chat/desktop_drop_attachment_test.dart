@@ -16,6 +16,14 @@ void main() {
         DesktopDropAttachment.typeFromExtension('docx'),
         DesktopDropAttachmentType.file,
       );
+      expect(
+        DesktopDropAttachment.typeFromExtension('HEIC'),
+        DesktopDropAttachmentType.image,
+      );
+      expect(
+        DesktopDropAttachment.typeFromExtension('wmv'),
+        DesktopDropAttachmentType.video,
+      );
     });
 
     test('extracts extensions without treating hidden files as extensions', () {

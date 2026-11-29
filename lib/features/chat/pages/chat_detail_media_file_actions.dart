@@ -25,7 +25,9 @@ extension _ChatDetailMediaFileActions on _ChatDetailPageState {
       final ext = file.name.contains('.')
           ? file.name.split('.').last.toLowerCase().trim()
           : '';
-      if (!this._isVideoExt(ext)) {
+      final canTranscode = PlatformUtils.isWindows &&
+          OutgoingMediaFormat.isConvertibleVideoExtension(ext);
+      if (!this._isVideoExt(ext) && !canTranscode) {
         unsupportedCount++;
         continue;
       }
