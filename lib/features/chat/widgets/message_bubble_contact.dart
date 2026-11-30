@@ -25,14 +25,11 @@ extension _MessageBubbleContact on MessageBubble {
       builder: (context) => GestureDetector(
         onTap: () {
           if (contactUserId != null) {
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => UserProfilePage(
-                  userId: contactUserId,
-                  name: contactName,
-                  avatar: contactAvatar,
-                ),
-              ),
+            this._openUserProfile(
+              context,
+              userId: contactUserId,
+              name: contactName,
+              avatar: contactAvatar,
             );
           }
         },

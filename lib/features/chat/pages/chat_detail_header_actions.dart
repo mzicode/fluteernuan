@@ -368,6 +368,20 @@ extension _ChatDetailHeaderActions on _ChatDetailPageState {
     );
   }
 
+  /// 桌面端分栏布局：群成员头像、名片打开的资料页开在右侧面板，和点击会话头部的行为一致。
+  void _showUserProfileInPanel({
+    required String userId,
+    String? name,
+    String? avatar,
+  }) {
+    ref.read(desktopProfileProvider.notifier).state = DesktopProfileInfo(
+      type: DesktopPanelType.user,
+      id: userId,
+      name: name,
+      avatar: avatar,
+    );
+  }
+
   void _showChatInfo(BuildContext context) async {
     final latestChat = ref.read(chatDetailProvider(widget.chatId)).valueOrNull;
     final currentName = latestChat?.name ?? widget.chatName;

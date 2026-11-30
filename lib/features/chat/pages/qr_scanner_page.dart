@@ -17,6 +17,7 @@ import '../../../core/i18n/server_message_localizer.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/system_ui_styles.dart';
 import '../../../core/utils/platform_utils.dart';
+import '../../../core/router/safe_pop.dart';
 import '../../../core/utils/qr_payload.dart';
 import '../../settings/pages/device_login_confirm_page.dart';
 import '../providers/chat_provider.dart';
@@ -474,7 +475,7 @@ class _QRScannerPageState extends ConsumerState<QRScannerPage>
           en: 'Desktop login approved',
         ),
       );
-      context.pop();
+      popPage(context);
       return;
     }
 

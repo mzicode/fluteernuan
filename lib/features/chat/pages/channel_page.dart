@@ -11,6 +11,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import '../../../core/i18n/app_localizations.dart';
 import '../../../core/services/media_cache_manager.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/router/safe_pop.dart';
 import '../../../core/services/api/auth_service.dart';
 import '../../../shared/widgets/avatar_widget.dart';
 import '../providers/message_provider.dart';
@@ -190,7 +191,7 @@ class _OfficialAnnouncementPageState
           size: 20,
           color: AppColors.textPrimaryFor(context),
         ),
-        onPressed: () => context.pop(),
+        onPressed: () => popPage(context),
       ),
       centerTitle: true,
       title: Row(

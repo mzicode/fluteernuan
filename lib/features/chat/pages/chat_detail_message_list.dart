@@ -176,6 +176,9 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
                             customOutgoingColor: bubbleColors.outgoing,
                             customIncomingColor: bubbleColors.incoming,
                             canOpenMemberProfile: canOpenMemberProfile,
+                            onOpenUserProfile: widget.isDesktopMode
+                                ? this._showUserProfileInPanel
+                                : null,
                             onMentionUser: widget.chatType != ChatType.private
                                 ? (userId, userName) =>
                                     _mentionUser(userId, userName)

@@ -166,12 +166,33 @@ extension _MessageBubbleHelpers on MessageBubble {
   }
 
   void _openSenderProfile(BuildContext context) {
+    this._openUserProfile(
+      context,
+      userId: message.senderId,
+      name: message.senderName,
+      avatar: message.senderAvatar,
+    );
+  }
+
+  /// 宿主提供 [MessageBubble.onOpenUserProfile] 时交给宿主（桌面端右侧面板），
+  /// 否则压入整页资料页，返回键走安全返回（popPage）。
+  void _openUserProfile(
+    BuildContext context, {
+    required String userId,
+    String? name,
+    String? avatar,
+  }) {
+    final opener = onOpenUserProfile;
+    if (opener != null) {
+      opener(userId: userId, name: name, avatar: avatar);
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (context) => UserProfilePage(
-          userId: message.senderId,
-          name: message.senderName,
-          avatar: message.senderAvatar,
+          userId: userId,
+          name: name,
+          avatar: avatar,
         ),
       ),
     );

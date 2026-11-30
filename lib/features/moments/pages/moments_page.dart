@@ -33,6 +33,7 @@ import '../../../core/i18n/app_localizations.dart';
 import '../../../core/i18n/server_message_localizer.dart';
 import '../../../core/utils/floating_nav_layout.dart';
 import '../../../core/utils/platform_utils.dart';
+import '../../../core/router/safe_pop.dart';
 import '../../../core/services/api/auth_service.dart';
 import '../../../core/services/account_session_coordinator.dart';
 import '../../../core/services/api/system_settings_service.dart';
@@ -558,7 +559,7 @@ class _MomentsPageState extends ConsumerState<MomentsPage>
         children: [
           if (widget.isSecondaryPage) ...[
             IconButton(
-              onPressed: () => context.pop(),
+              onPressed: () => popPage(context),
               icon: Icon(
                 Icons.arrow_back_ios_new_rounded,
                 size: 20,

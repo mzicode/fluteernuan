@@ -23,6 +23,7 @@ import '../../../core/services/api/auth_service.dart';
 import '../../../core/services/api/api_client.dart';
 import '../../../core/services/api/system_settings_service.dart';
 import '../../../core/utils/qr_payload.dart';
+import '../../../core/router/safe_pop.dart';
 import '../../../core/services/upload_service.dart';
 import '../../../shared/widgets/avatar_widget.dart';
 import '../../../shared/widgets/colored_name_widget.dart';
@@ -1131,7 +1132,7 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
     if (!mounted) return;
     final routeSettings = ModalRoute.of(context)?.settings;
     if (routeSettings is Page && context.canPop()) {
-      context.pop();
+      popPage(context);
       return;
     }
     Navigator.of(context).maybePop();

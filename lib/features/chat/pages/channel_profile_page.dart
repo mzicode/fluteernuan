@@ -17,6 +17,7 @@ import '../../../core/theme/system_ui_styles.dart';
 import '../../../core/i18n/app_localizations.dart';
 import '../../../core/i18n/server_message_localizer.dart';
 import '../../../core/utils/platform_utils.dart';
+import '../../../core/router/safe_pop.dart';
 import '../../home/pages/home_desktop_page.dart';
 import '../../../core/services/api/api_client.dart';
 import '../../../core/services/api/chat_service.dart' as api;
@@ -184,7 +185,7 @@ class _ChannelProfilePageState extends ConsumerState<ChannelProfilePage> {
                   ref.read(desktopProfileProvider.notifier).state =
                       DesktopProfileInfo.none;
                 } else {
-                  context.pop();
+                  popPage(context);
                 }
               },
             ),

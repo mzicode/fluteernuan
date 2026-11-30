@@ -14,6 +14,7 @@ import '../../../core/services/api/chat_service.dart' as api;
 import '../../../core/theme/app_colors.dart';
 import '../../../core/i18n/app_localizations.dart';
 import '../../../core/utils/platform_utils.dart';
+import '../../../core/router/safe_pop.dart';
 import '../../../core/services/storage/models/message_model.dart'
     if (dart.library.js_interop) '../../../core/services/storage/models/message_model_web.dart';
 import '../../../shared/widgets/avatar_widget.dart';
@@ -476,7 +477,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 ref.read(desktopProfileProvider.notifier).state =
                     DesktopProfileInfo.none;
               } else {
-                context.pop();
+                popPage(context);
               }
             },
             child: Text(
@@ -840,7 +841,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           );
           ref.read(selectedChatIdProvider.notifier).state = chat.id;
         } else {
-          context.pop();
+          popPage(context);
           context.push(
             '/chat/${chat.id}?name=${Uri.encodeComponent(displayName)}&type=${_chatItemRouteType(chat.type)}',
           );
@@ -930,7 +931,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           ref.read(selectedChatIdProvider.notifier).state = chat.id;
           return;
         }
-        context.pop();
+        popPage(context);
         context.push(
           '/chat/${chat.id}?name=${Uri.encodeComponent(displayTitle)}&type=$routeType',
         );
@@ -1011,7 +1012,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             avatar: contact.avatar,
           );
         } else {
-          context.pop();
+          popPage(context);
           context.push('/user/${contact.uuid ?? contact.id}');
         }
       },
@@ -1132,7 +1133,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           );
           return;
         }
-        context.pop();
+        popPage(context);
         context.push('/user/${contact.id}');
       },
     );
@@ -1213,7 +1214,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             );
             ref.read(selectedChatIdProvider.notifier).state = chatUuid;
           } else {
-            context.pop();
+            popPage(context);
             String url =
                 '/chat/$chatUuid?name=${Uri.encodeComponent(chatName)}&type=$typeStr';
             if (messageId != null) {
@@ -1385,7 +1386,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           ref.read(selectedChatIdProvider.notifier).state = chatId;
           return;
         }
-        context.pop();
+        popPage(context);
         var url =
             '/chat/$chatId?name=${Uri.encodeComponent(chatName)}&type=$routeType';
         if (messageId.isNotEmpty) {

@@ -120,6 +120,13 @@ String _localizedServerUiMessage(
   );
 }
 
+/// 打开用户资料。桌面端分栏布局用它把资料页开在右侧面板，而不是盖住整个窗口。
+typedef UserProfileOpener = void Function({
+  required String userId,
+  String? name,
+  String? avatar,
+});
+
 // 关键声明：message bubble 只负责将输入状态渲染为界面，并通过回调把交互结果交还页面或状态层。
 ///  消息气泡
 class MessageBubble extends StatelessWidget {
@@ -141,6 +148,9 @@ class MessageBubble extends StatelessWidget {
   final int senderRole;
   final bool senderOfficial;
   final bool canOpenMemberProfile;
+
+  /// 为 null 时压入整页资料页。
+  final UserProfileOpener? onOpenUserProfile;
   final double messageFontSize;
   final List<MessageItem> albumMessages;
   final List<MessageItem> voicePlaylist;
@@ -168,6 +178,7 @@ class MessageBubble extends StatelessWidget {
     this.senderRole = 0,
     this.senderOfficial = false,
     this.canOpenMemberProfile = true,
+    this.onOpenUserProfile,
     this.messageFontSize = 16,
     this.albumMessages = const [],
     this.voicePlaylist = const [],

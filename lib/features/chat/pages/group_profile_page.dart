@@ -22,6 +22,7 @@ import 'package:file_picker/file_picker.dart';
 import '../../../core/i18n/app_localizations.dart';
 import '../../../core/i18n/server_message_localizer.dart';
 import '../../../core/utils/platform_utils.dart';
+import '../../../core/router/safe_pop.dart';
 import '../../../core/utils/qr_payload.dart';
 import '../../home/pages/home_desktop_page.dart';
 import '../../../core/services/api/system_settings_service.dart';
@@ -541,7 +542,7 @@ class _GroupProfilePageState extends ConsumerState<GroupProfilePage> {
                   ref.read(desktopProfileProvider.notifier).state =
                       DesktopProfileInfo.none;
                 } else {
-                  context.pop();
+                  popPage(context);
                 }
               },
             ),
