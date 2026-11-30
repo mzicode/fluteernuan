@@ -20,7 +20,40 @@ if ((Test-Path -LiteralPath $ffmpeg) -and (Test-Path -LiteralPath $ffprobe)) {
     exit 0
 }
 
-$url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-lgpl.zip'
+# The "latest" release is rebuilt daily and its asset names carry the FFmpeg
+# version, so a hard-coded name goes stale as soon as a release branch is
+# dropped (n7.1 is no longer built). Ask the GitHub API for the oldest release
+# branch that is still built and fall back to the master build, whose asset
+# name never changes, when the API cannot be reached.
+function Resolve-FfmpegDownloadUrl {
+    $releaseApi = 'https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/tags/latest'
+    $masterBuild = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip'
+    $releaseAsset = '^ffmpeg-n(\d+(?:\.\d+)+)-latest-win64-lgpl-(?:\d+(?:\.\d+)+)\.zip$'
+    try {
+        $release = Invoke-RestMethod -Uri $releaseApi -Headers @{ 'User-Agent' = 'nuanlin-windows-release' } -TimeoutSec 60
+        $candidates = @(
+            foreach ($asset in $release.assets) {
+                if ($asset.name -match $releaseAsset) {
+                    [pscustomobject]@{
+                        Version = [version]($Matches[1])
+                        Url     = $asset.browser_download_url
+                    }
+                }
+            }
+        )
+        if ($candidates.Count -gt 0) {
+            $chosen = $candidates | Sort-Object -Property Version | Select-Object -First 1
+            Write-Host "FFmpeg release build $($chosen.Version)"
+            return $chosen.Url
+        }
+        Write-Warning 'No release-branch win64 LGPL FFmpeg asset was listed; using the master build'
+    } catch {
+        Write-Warning "Could not list the FFmpeg-Builds assets ($($_.Exception.Message)); using the master build"
+    }
+    return $masterBuild
+}
+
+$url = Resolve-FfmpegDownloadUrl
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nuanlin-ffmpeg-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
 try {
