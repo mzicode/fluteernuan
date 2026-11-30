@@ -97,6 +97,7 @@ extension _ChatDetailSelectionActions on _ChatDetailPageState {
     }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final selectedTargetIds = <String>{};
+    var searchQuery = '';
     var isSubmitting = false;
 
     showModalBottomSheet(
@@ -121,6 +122,12 @@ extension _ChatDetailSelectionActions on _ChatDetailPageState {
                   ...chatState.pinnedChats,
                   ...chatState.regularChats,
                 ].where((chat) => chat.id != widget.chatId).toList();
+                final visibleChats = filterForwardTargets(
+                  chats,
+                  searchQuery,
+                  namesOf: (chat) => [chat.name],
+                );
+                final isSearching = searchQuery.trim().isNotEmpty;
 
                 // 流程逻辑：`submit` 先校验输入和当前权限，进入操作中状态后执行副作用；成功同步服务端结果，失败恢复可重试状态并保留错误原因。
                 Future<void> submit() async {
@@ -290,53 +297,89 @@ extension _ChatDetailSelectionActions on _ChatDetailPageState {
                         ],
                       ),
                     ),
-                    Expanded(
-                      child: ListView.builder(
-                        controller: scrollController,
-                        itemCount: chats.length,
-                        itemBuilder: (context, index) {
-                          final chat = chats[index];
-                          final selected = selectedTargetIds.contains(chat.id);
-                          return ListTile(
-                            leading: AvatarWidget(
-                              avatar: chat.avatar,
-                              name: chat.name,
-                              size: 48,
-                            ),
-                            title: Text(
-                              chat.name,
-                              style: TextStyle(
-                                color: isDark ? Colors.white : Colors.black,
-                              ),
-                            ),
-                            trailing: Checkbox(
-                              value: selected,
-                              onChanged: isSubmitting
-                                  ? null
-                                  : (_) => setSheetState(() {
-                                        if (selected) {
-                                          selectedTargetIds.remove(chat.id);
-                                        } else {
-                                          selectedTargetIds.add(chat.id);
-                                        }
-                                      }),
-                            ),
-                            onTap: isSubmitting
-                                ? null
-                                : () => setSheetState(() {
-                                      if (selected) {
-                                        selectedTargetIds.remove(chat.id);
-                                      } else {
-                                        selectedTargetIds.add(chat.id);
-                                      }
-                                    }),
-                          );
-                        },
+                    _ForwardSearchField(
+                      isEnabled: !isSubmitting,
+                      hint: _localizedText(
+                        zhCN: '搜索会话',
+                        zhTW: '搜尋對話',
+                        en: 'Search chats',
                       ),
+                      onChanged: (value) =>
+                          setSheetState(() => searchQuery = value),
+                    ),
+                    _ForwardTargetCount(
+                      isDark: isDark,
+                      count: visibleChats.length,
+                      isSearching: isSearching,
+                      zhCNUnit: '个会话',
+                      zhTWUnit: '個對話',
+                      enUnit: 'chats',
+                    ),
+                    Expanded(
+                      child: visibleChats.isEmpty
+                          ? Center(
+                              child: Text(
+                                _localizedText(
+                                  zhCN: '没有匹配的会话',
+                                  zhTW: '沒有符合的對話',
+                                  en: 'No matching chats',
+                                ),
+                                style: TextStyle(
+                                  color:
+                                      isDark ? Colors.white60 : Colors.black54,
+                                ),
+                              ),
+                            )
+                          : ListView.builder(
+                              controller: scrollController,
+                              itemCount: visibleChats.length,
+                              itemBuilder: (context, index) {
+                                final chat = visibleChats[index];
+                                final selected =
+                                    selectedTargetIds.contains(chat.id);
+                                void toggle() {
+                                  if (isSubmitting) return;
+                                  setSheetState(() {
+                                    if (selected) {
+                                      selectedTargetIds.remove(chat.id);
+                                    } else {
+                                      selectedTargetIds.add(chat.id);
+                                    }
+                                  });
+                                }
+
+                                return ListTile(
+                                  leading: AvatarWidget(
+                                    avatar: chat.avatar,
+                                    name: chat.name,
+                                    size: 48,
+                                  ),
+                                  title: Text(
+                                    chat.name,
+                                    style: TextStyle(
+                                      color:
+                                          isDark ? Colors.white : Colors.black,
+                                    ),
+                                  ),
+                                  trailing: Checkbox(
+                                    value: selected,
+                                    onChanged:
+                                        isSubmitting ? null : (_) => toggle(),
+                                  ),
+                                  onTap: isSubmitting ? null : toggle,
+                                );
+                              },
+                            ),
                     ),
                     SafeArea(
                       top: false,
-                      minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                      // 键盘弹出时把转发按钮顶到键盘上方
+                      minimum: EdgeInsets.fromLTRB(
+                        16,
+                        8,
+                        16,
+                        12 + MediaQuery.viewInsetsOf(context).bottom,
+                      ),
                       child: SizedBox(
                         width: double.infinity,
                         child: FilledButton(

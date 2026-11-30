@@ -42,6 +42,7 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
   void _showForwardDialog(MessageItem message) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final selectedContactKeys = <String>{};
+    var searchQuery = '';
     var isSubmitting = false;
 
     showModalBottomSheet(
@@ -56,9 +57,13 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
                   (contact.uuid?.trim().isNotEmpty ?? false) ||
                   contact.id.trim().isNotEmpty)
               .toList(growable: false);
-          final allSelected = contacts.isNotEmpty &&
-              contacts.every((contact) =>
+          final visibleContacts = contacts
+              .where((contact) => contact.matchesQuery(searchQuery))
+              .toList(growable: false);
+          final allSelected = visibleContacts.isNotEmpty &&
+              visibleContacts.every((contact) =>
                   selectedContactKeys.contains(_forwardContactKey(contact)));
+          final isSearching = searchQuery.trim().isNotEmpty;
 
           Future<void> submit() async {
             if (isSubmitting || selectedContactKeys.isEmpty) return;
@@ -71,6 +76,15 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
             final chatNotifier = ref.read(chatListProvider.notifier);
             final targetChatIds = <String>[];
             var failedCount = 0;
+
+            // 人数不设上限后逐个创建私聊可能很久：先关弹窗并提示，再在后台继续
+            if (sheetContext.mounted) Navigator.pop(sheetContext);
+            if (mounted)
+              _showTopToast(_localizedText(
+                zhCN: '正在发送给 ${selectedContacts.length} 位好友',
+                zhTW: '正在傳送給 ${selectedContacts.length} 位好友',
+                en: 'Sending to ${selectedContacts.length} friends',
+              ));
 
             for (final contact in selectedContacts) {
               final targetUserId = (contact.uuid?.trim().isNotEmpty ?? false)
@@ -87,14 +101,6 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
                 targetChatIds.add(targetChat.id);
               }
             }
-
-            if (sheetContext.mounted) Navigator.pop(sheetContext);
-            if (mounted)
-              _showTopToast(_localizedText(
-                zhCN: '正在发送给 ${targetChatIds.length} 位好友',
-                zhTW: '正在傳送給 ${targetChatIds.length} 位好友',
-                en: 'Sending to ${targetChatIds.length} friends',
-              ));
 
             final notifier = ref.read(
               messageListProvider(widget.chatId).notifier,
@@ -177,23 +183,40 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
                           ),
                         ),
                         TextButton(
-                          onPressed: isSubmitting || contacts.isEmpty
+                          onPressed: isSubmitting || visibleContacts.isEmpty
                               ? null
                               : () => setSheetState(() {
                                     if (allSelected) {
                                       selectedContactKeys.clear();
                                     } else {
-                                      selectedContactKeys
-                                        ..clear()
-                                        ..addAll(contacts
-                                            .take(100)
-                                            .map(_forwardContactKey));
+                                      // 数量不设上限；全选只作用于当前搜索结果
+                                      selectedContactKeys.addAll(
+                                        visibleContacts.map(_forwardContactKey),
+                                      );
                                     }
                                   }),
                           child: Text(allSelected ? '取消全选' : '全选'),
                         ),
                       ],
                     ),
+                  ),
+                  _ForwardSearchField(
+                    isEnabled: !isSubmitting,
+                    hint: _localizedText(
+                      zhCN: '搜索好友',
+                      zhTW: '搜尋好友',
+                      en: 'Search friends',
+                    ),
+                    onChanged: (value) =>
+                        setSheetState(() => searchQuery = value),
+                  ),
+                  _ForwardTargetCount(
+                    isDark: isDark,
+                    count: visibleContacts.length,
+                    isSearching: isSearching,
+                    zhCNUnit: '位好友',
+                    zhTWUnit: '位好友',
+                    enUnit: 'friends',
                   ),
                   Expanded(
                     child: contacts.isEmpty
@@ -209,57 +232,66 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
                               ),
                             ),
                           )
-                        : ListView.builder(
-                            controller: scrollController,
-                            itemCount: contacts.length,
-                            itemBuilder: (context, index) {
-                              final contact = contacts[index];
-                              final key = _forwardContactKey(contact);
-                              final selected =
-                                  selectedContactKeys.contains(key);
-                              return ListTile(
-                                leading: AvatarWidget(
-                                  avatar: contact.avatar,
-                                  name: contact.name,
-                                  size: 44,
+                        : visibleContacts.isEmpty
+                            ? Center(
+                                child: Text(
+                                  _localizedText(
+                                    zhCN: '没有匹配的好友',
+                                    zhTW: '沒有符合的好友',
+                                    en: 'No matching friends',
+                                  ),
+                                  style: TextStyle(
+                                    color: isDark
+                                        ? Colors.white60
+                                        : Colors.black54,
+                                  ),
                                 ),
-                                title: Text(contact.name),
-                                trailing: Checkbox(
-                                  value: selected,
-                                  onChanged: isSubmitting
-                                      ? null
-                                      : (_) => setSheetState(() {
-                                            if (selected) {
-                                              selectedContactKeys.remove(key);
-                                            } else if (selectedContactKeys
-                                                    .length <
-                                                100) {
-                                              selectedContactKeys.add(key);
-                                            } else {
-                                              _showTopToast('单次最多选择100位好友');
-                                            }
-                                          }),
-                                ),
-                                onTap: isSubmitting
-                                    ? null
-                                    : () => setSheetState(() {
-                                          if (selected) {
-                                            selectedContactKeys.remove(key);
-                                          } else if (selectedContactKeys
-                                                  .length <
-                                              100) {
-                                            selectedContactKeys.add(key);
-                                          } else {
-                                            _showTopToast('单次最多选择100位好友');
-                                          }
-                                        }),
-                              );
-                            },
-                          ),
+                              )
+                            : ListView.builder(
+                                controller: scrollController,
+                                itemCount: visibleContacts.length,
+                                itemBuilder: (context, index) {
+                                  final contact = visibleContacts[index];
+                                  final key = _forwardContactKey(contact);
+                                  final selected =
+                                      selectedContactKeys.contains(key);
+                                  void toggle() {
+                                    if (isSubmitting) return;
+                                    setSheetState(() {
+                                      if (selected) {
+                                        selectedContactKeys.remove(key);
+                                      } else {
+                                        selectedContactKeys.add(key);
+                                      }
+                                    });
+                                  }
+
+                                  return ListTile(
+                                    leading: AvatarWidget(
+                                      avatar: contact.avatar,
+                                      name: contact.name,
+                                      size: 44,
+                                    ),
+                                    title: Text(contact.name),
+                                    trailing: Checkbox(
+                                      value: selected,
+                                      onChanged:
+                                          isSubmitting ? null : (_) => toggle(),
+                                    ),
+                                    onTap: isSubmitting ? null : toggle,
+                                  );
+                                },
+                              ),
                   ),
                   SafeArea(
                     top: false,
-                    minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    // 键盘弹出时把发送按钮顶到键盘上方
+                    minimum: EdgeInsets.fromLTRB(
+                      16,
+                      8,
+                      16,
+                      12 + MediaQuery.viewInsetsOf(context).bottom,
+                    ),
                     child: SizedBox(
                       width: double.infinity,
                       child: FilledButton(
@@ -287,6 +319,7 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
   void _showGroupForwardDialog(MessageItem message) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final selectedChatIds = <String>{};
+    var searchQuery = '';
     var isSubmitting = false;
 
     showModalBottomSheet(
@@ -302,8 +335,14 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
           ].where((chat) {
             return chat.type == ChatItemType.group && chat.id != widget.chatId;
           }).toList(growable: false);
-          final allSelected = groups.isNotEmpty &&
-              groups.every((chat) => selectedChatIds.contains(chat.id));
+          final visibleGroups = filterForwardTargets(
+            groups,
+            searchQuery,
+            namesOf: (chat) => [chat.name],
+          );
+          final allSelected = visibleGroups.isNotEmpty &&
+              visibleGroups.every((chat) => selectedChatIds.contains(chat.id));
+          final isSearching = searchQuery.trim().isNotEmpty;
 
           Future<void> submit() async {
             if (isSubmitting || selectedChatIds.isEmpty) return;
@@ -375,23 +414,40 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
                           ),
                         ),
                         TextButton(
-                          onPressed: isSubmitting || groups.isEmpty
+                          onPressed: isSubmitting || visibleGroups.isEmpty
                               ? null
                               : () => setSheetState(() {
                                     if (allSelected) {
                                       selectedChatIds.clear();
                                     } else {
-                                      selectedChatIds
-                                        ..clear()
-                                        ..addAll(groups
-                                            .take(100)
-                                            .map((chat) => chat.id));
+                                      // 数量不设上限；全选只作用于当前搜索结果
+                                      selectedChatIds.addAll(
+                                        visibleGroups.map((group) => group.id),
+                                      );
                                     }
                                   }),
                           child: Text(allSelected ? '取消全选' : '全选'),
                         ),
                       ],
                     ),
+                  ),
+                  _ForwardSearchField(
+                    isEnabled: !isSubmitting,
+                    hint: _localizedText(
+                      zhCN: '搜索群聊',
+                      zhTW: '搜尋群聊',
+                      en: 'Search groups',
+                    ),
+                    onChanged: (value) =>
+                        setSheetState(() => searchQuery = value),
+                  ),
+                  _ForwardTargetCount(
+                    isDark: isDark,
+                    count: visibleGroups.length,
+                    isSearching: isSearching,
+                    zhCNUnit: '个群聊',
+                    zhTWUnit: '個群聊',
+                    enUnit: 'groups',
                   ),
                   Expanded(
                     child: groups.isEmpty
@@ -407,51 +463,72 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
                               ),
                             ),
                           )
-                        : ListView.builder(
-                            controller: scrollController,
-                            itemCount: groups.length,
-                            itemBuilder: (context, index) {
-                              final chat = groups[index];
-                              final selected =
-                                  selectedChatIds.contains(chat.id);
-                              void toggle() {
-                                if (isSubmitting) return;
-                                setSheetState(() {
-                                  if (selected) {
-                                    selectedChatIds.remove(chat.id);
-                                  } else if (selectedChatIds.length < 100) {
-                                    selectedChatIds.add(chat.id);
-                                  } else {
-                                    _showTopToast('单次最多选择100个群聊');
-                                  }
-                                });
-                              }
-
-                              return ListTile(
-                                leading: AvatarWidget(
-                                  avatar: chat.avatar,
-                                  name: chat.name,
-                                  size: 44,
-                                ),
-                                title: Text(
-                                  chat.name,
+                        : visibleGroups.isEmpty
+                            ? Center(
+                                child: Text(
+                                  _localizedText(
+                                    zhCN: '没有匹配的群聊',
+                                    zhTW: '沒有符合的群聊',
+                                    en: 'No matching groups',
+                                  ),
                                   style: TextStyle(
-                                    color: isDark ? Colors.white : Colors.black,
+                                    color: isDark
+                                        ? Colors.white60
+                                        : Colors.black54,
                                   ),
                                 ),
-                                trailing: Checkbox(
-                                  value: selected,
-                                  onChanged:
-                                      isSubmitting ? null : (_) => toggle(),
-                                ),
-                                onTap: isSubmitting ? null : toggle,
-                              );
-                            },
-                          ),
+                              )
+                            : ListView.builder(
+                                controller: scrollController,
+                                itemCount: visibleGroups.length,
+                                itemBuilder: (context, index) {
+                                  final chat = visibleGroups[index];
+                                  final selected =
+                                      selectedChatIds.contains(chat.id);
+                                  void toggle() {
+                                    if (isSubmitting) return;
+                                    setSheetState(() {
+                                      if (selected) {
+                                        selectedChatIds.remove(chat.id);
+                                      } else {
+                                        selectedChatIds.add(chat.id);
+                                      }
+                                    });
+                                  }
+
+                                  return ListTile(
+                                    leading: AvatarWidget(
+                                      avatar: chat.avatar,
+                                      name: chat.name,
+                                      size: 44,
+                                    ),
+                                    title: Text(
+                                      chat.name,
+                                      style: TextStyle(
+                                        color: isDark
+                                            ? Colors.white
+                                            : Colors.black,
+                                      ),
+                                    ),
+                                    trailing: Checkbox(
+                                      value: selected,
+                                      onChanged:
+                                          isSubmitting ? null : (_) => toggle(),
+                                    ),
+                                    onTap: isSubmitting ? null : toggle,
+                                  );
+                                },
+                              ),
                   ),
                   SafeArea(
                     top: false,
-                    minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    // 键盘弹出时把转发按钮顶到键盘上方
+                    minimum: EdgeInsets.fromLTRB(
+                      16,
+                      8,
+                      16,
+                      12 + MediaQuery.viewInsetsOf(context).bottom,
+                    ),
                     child: SizedBox(
                       width: double.infinity,
                       child: FilledButton(
@@ -695,5 +772,89 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
 
     _activeOverlays.add(entry);
     overlay.insert(entry);
+  }
+}
+
+/// 转发目标选择框顶部的搜索框。不持有外部 controller，文本随弹窗一起销毁。
+class _ForwardSearchField extends StatelessWidget {
+  const _ForwardSearchField({
+    required this.hint,
+    required this.onChanged,
+    required this.isEnabled,
+  });
+
+  final String hint;
+  final ValueChanged<String> onChanged;
+  final bool isEnabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Container(
+        decoration: BoxDecoration(
+          color: isDark
+              ? AppColors.darkControlBackground
+              : AppColors.lightBackground,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: TextField(
+          enabled: isEnabled,
+          onChanged: onChanged,
+          style: TextStyle(
+            color: isDark ? Colors.white : Colors.black,
+            fontSize: 15,
+          ),
+          decoration: InputDecoration(
+            hintText: hint,
+            hintStyle: TextStyle(color: Colors.grey.shade500, fontSize: 15),
+            prefixIcon: const Icon(Icons.search, color: Colors.grey),
+            isDense: true,
+            border: InputBorder.none,
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 转发目标人数：未搜索时显示总数，搜索时显示匹配到的数量。
+class _ForwardTargetCount extends StatelessWidget {
+  const _ForwardTargetCount({
+    required this.isDark,
+    required this.count,
+    required this.isSearching,
+    required this.zhCNUnit,
+    required this.zhTWUnit,
+    required this.enUnit,
+  });
+
+  final bool isDark;
+  final int count;
+  final bool isSearching;
+  final String zhCNUnit;
+  final String zhTWUnit;
+  final String enUnit;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: Text(
+        _chatDetailText(
+          context,
+          zhCN: isSearching ? '找到 $count $zhCNUnit' : '共 $count $zhCNUnit',
+          zhTW: isSearching ? '找到 $count $zhTWUnit' : '共 $count $zhTWUnit',
+          en: isSearching ? '$count $enUnit found' : '$count $enUnit in total',
+        ),
+        style: TextStyle(
+          fontSize: 12,
+          color: isDark ? Colors.white38 : Colors.black38,
+        ),
+      ),
+    );
   }
 }

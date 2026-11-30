@@ -77,6 +77,7 @@ import '../utils/chat_attachment_menu_layout.dart';
 import '../utils/desktop_drop_attachment.dart';
 import '../utils/message_revoke_policy.dart';
 import '../utils/message_read_visibility.dart';
+import '../utils/forward_target_filter.dart';
 import '../../../core/utils/clipboard_image.dart';
 import '../../../core/utils/image_compress_util.dart';
 import '../../../core/utils/outgoing_media_format.dart';
