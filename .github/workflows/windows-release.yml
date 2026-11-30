@@ -157,7 +157,11 @@ jobs:
           $zip = Get-Item -LiteralPath $zipPath
           (Get-FileHash $zip.FullName -Algorithm SHA256).Hash | Set-Content -Encoding ascii "$($zip.FullName).sha256.txt"
           Write-Host "Portable zip: $($zip.FullName) ($($zip.Length) bytes)"
-          'portable=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          # ascii avoids the PowerShell 5.1 utf8 BOM, which would corrupt the
+          # output name; the run block deliberately keeps the default
+          # error preference so a failed write cannot fail the zip that
+          # already exists.
+          'portable=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -168,7 +172,11 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish GitHub Release
-        if: steps.archive.outputs.portable == 'true'
+        # The archive step verifies customer.exe, ffmpeg.exe and the finished
+        # zip before it succeeds, so its outcome alone is enough to publish;
+        # the portable output is only the explicit confirmation. This covers
+        # runs where the output file was written but the step output was lost.
+        if: steps.archive.outputs.portable == 'true' || steps.archive.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: windows-build-${{ github.run_number }}

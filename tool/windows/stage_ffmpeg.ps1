@@ -75,7 +75,9 @@ try {
 }
 
 $encoders = & $ffmpeg -hide_banner -encoders
-if ($encoders -notmatch 'h264_mf') {
+# `-match` filters the output lines; `-notmatch` would be true whenever any
+# line lacks h264_mf, which is always the case in the encoder listing.
+if (-not ($encoders -match 'h264_mf')) {
     throw 'Bundled ffmpeg.exe does not provide the h264_mf encoder'
 }
 Write-Host "Staged $ffmpeg"
