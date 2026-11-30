@@ -222,8 +222,10 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
       }
     }
 
-    final isResumed =
-        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    final isResumed = isAppForegroundForMessageRead(
+      WidgetsBinding.instance.lifecycleState,
+      isWindows: PlatformUtils.isWindows,
+    );
     if (!shouldMarkMessageAsExposed(
       isIncoming: highestIncomingSeq > 0,
       sequence: highestIncomingSeq,

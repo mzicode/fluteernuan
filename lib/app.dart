@@ -54,6 +54,7 @@ import 'features/call/pages/call_page.dart';
 import 'features/chat/pages/chat_detail_page.dart' show ChatType;
 import 'features/chat/providers/chat_provider.dart';
 import 'features/chat/providers/message_provider.dart';
+import 'features/chat/utils/message_read_visibility.dart';
 import 'features/discover/pages/discover_page.dart';
 import 'core/services/meeting_session_service.dart';
 import 'core/services/voice_record_service.dart';
@@ -1674,7 +1675,13 @@ class _CustomerAppState extends ConsumerState<CustomerApp>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
-      ref.read(chatListProvider.notifier).setActiveChatId(null);
+      // Windows 端 inactive 时窗口仍可见、用户仍在看当前会话，不算离开前台。
+      if (!isAppForegroundForMessageRead(
+        state,
+        isWindows: PlatformUtils.isWindows,
+      )) {
+        ref.read(chatListProvider.notifier).setActiveChatId(null);
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _ensureBackgroundPersistence();
       });

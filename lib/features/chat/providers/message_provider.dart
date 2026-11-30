@@ -42,6 +42,7 @@ import '../utils/call_preview_formatter.dart';
 import '../utils/system_message_text.dart';
 import '../utils/message_content_preview.dart';
 import '../services/emoji_store_service.dart';
+import 'chat_provider.dart' show chatListProvider;
 
 bool _isMemberMuteApiMessage(api.Message message) {
   return isMemberMuteSystemMessage(message.content.text ?? '');
@@ -288,6 +289,19 @@ Future<List<ForwardTargetBatchResult>> forwardMessagesToTargetsReliably(
     );
   }
   return List.unmodifiable(results);
+}
+
+/// 已读回执序号 [seq] 之后是否还有用户没看到的来信。
+///
+/// 之前的消息已随回执全部视为已读；自己发的、系统消息和已撤回（不渲染）的消息不计入。
+bool hasUnreadIncomingAfter(Iterable<MessageItem> messages, int seq) {
+  return messages.any(
+    (message) =>
+        !message.isOutgoing &&
+        !message.isDeleted &&
+        message.type != MessageItemType.system &&
+        message.seq > seq,
+  );
 }
 
 String _messageProviderStickerMediaUrl(String? url) {
@@ -2126,6 +2140,12 @@ final messageListProvider = StateNotifierProvider.family
       ref.read(messageSendFailureProvider(chatId).notifier).state =
           MessageSendFailure(message);
     },
+    onReadReceiptFlushed: (hasUnreadAfterSeq) {
+      ref.read(chatListProvider.notifier).syncUnreadAfterReadReceipt(
+            chatId,
+            hasUnreadAfterSeq: hasUnreadAfterSeq,
+          );
+    },
   );
 });
 
@@ -2138,6 +2158,9 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
   final WebSocketService _wsService;
   final ApiClient _apiClient;
   final void Function(String message)? _onSendFailure;
+
+  /// 已读回执发出时通知会话列表同步角标；参数表示回执之后是否还有未读来信。
+  final void Function(bool hasUnreadAfterSeq)? _onReadReceiptFlushed;
   late final S3DirectUploadService _s3DirectUpload =
       S3DirectUploadService(_apiClient);
   final String _currentUserId;
@@ -2204,7 +2227,9 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     this._apiClient,
     this._currentUserId, {
     void Function(String message)? onSendFailure,
+    void Function(bool hasUnreadAfterSeq)? onReadReceiptFlushed,
   })  : _onSendFailure = onSendFailure,
+        _onReadReceiptFlushed = onReadReceiptFlushed,
         super(const []) {
     _persistenceBatcher = MessagePersistenceBatcher(_persistMessagesNow);
     _hasLoadedInitial = state.isNotEmpty;
@@ -3134,6 +3159,8 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     final seq = _pendingReadReceiptSeq;
     if (seq <= 0) return;
     _pendingReadReceiptSeq = 0;
+    // 会话角标不能等服务器回推未读数：回执一发出就同步本地角标，只保留回执之后到达的来信。
+    _onReadReceiptFlushed?.call(hasUnreadIncomingAfter(state, seq));
     try {
       await _chatService.markAsRead(chatId, msgSeq: seq);
     } catch (error) {

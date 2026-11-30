@@ -267,6 +267,9 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
   // 标记是否正在使用系统相机，防止 resumed 时 loadMessages 冲掉发送中的消息
   bool _isUsingCamera = false;
 
+  // 页面创建后收到的前后台状态；首个生命周期事件总是处理
+  bool? _isForegroundForRead;
+
   // 待发送图片队列（图文混排功能）
   final List<_PendingImage> _pendingImages = [];
   // 桌面端拖拽待发送队列（图片、视频和普通文件）
@@ -570,40 +573,47 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
     }
     final messageNotifier =
         ref.read(messageListProvider(widget.chatId).notifier);
-    if (state != AppLifecycleState.resumed) {
+    // Windows 端 inactive 只代表焦点不在顶层窗口，在标题栏和内容之间切换就会触发；
+    // 只有最小化/隐藏才算离开前台，避免已读状态被反复关闭。
+    final isForeground = isAppForegroundForMessageRead(
+      state,
+      isWindows: PlatformUtils.isWindows,
+    );
+    if (isForeground == _isForegroundForRead) return;
+    _isForegroundForRead = isForeground;
+    if (!isForeground) {
       messageNotifier.setActive(false);
       ref.read(chatListProvider.notifier).setActiveChatId(null);
+      return;
     }
     // 应用从后台恢复时自动刷新消息
     // 但如果是从系统相机返回，跳过刷新，避免冲掉正在发送的本地消息
-    if (state == AppLifecycleState.resumed) {
-      ref.read(chatListProvider.notifier).setActiveChatId(widget.chatId);
-      messageNotifier.setActive(true);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) VisibilityDetectorController.instance.notifyNow();
-      });
-      if (_isUsingCamera) {
-        // 相机返回，不刷新消息，只刷新在线状态
-        ref.invalidate(chatDetailProvider(widget.chatId));
-        return;
-      }
-      unawaited(messageNotifier.ensureReliableSync(reason: 'app_resumed'));
-      Future.delayed(const Duration(milliseconds: 900), () {
+    ref.read(chatListProvider.notifier).setActiveChatId(widget.chatId);
+    messageNotifier.setActive(true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) VisibilityDetectorController.instance.notifyNow();
+    });
+    if (_isUsingCamera) {
+      // 相机返回，不刷新消息，只刷新在线状态
+      ref.invalidate(chatDetailProvider(widget.chatId));
+      return;
+    }
+    unawaited(messageNotifier.ensureReliableSync(reason: 'app_resumed'));
+    Future.delayed(const Duration(milliseconds: 900), () {
+      if (!mounted) return;
+      this._loadPinnedMessage();
+    });
+    if (widget.chatType == ChatType.group) {
+      Future.delayed(const Duration(milliseconds: 1600), () {
         if (!mounted) return;
-        this._loadPinnedMessage();
-      });
-      if (widget.chatType == ChatType.group) {
-        Future.delayed(const Duration(milliseconds: 1600), () {
-          if (!mounted) return;
-          this._loadActiveMeeting();
-        });
-      }
-      // 刷新聊天详情（在线状态等）
-      Future.delayed(const Duration(milliseconds: 1200), () {
-        if (!mounted) return;
-        ref.invalidate(chatDetailProvider(widget.chatId));
+        this._loadActiveMeeting();
       });
     }
+    // 刷新聊天详情（在线状态等）
+    Future.delayed(const Duration(milliseconds: 1200), () {
+      if (!mounted) return;
+      ref.invalidate(chatDetailProvider(widget.chatId));
+    });
   }
 
   /// 清理逻辑（返回时执行）

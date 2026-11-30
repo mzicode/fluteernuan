@@ -3856,6 +3856,18 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     updateChat(updatedChat);
   }
 
+  /// 已读回执发出后立即同步会话角标，不再等待服务器回推未读数。
+  /// 回执之后到达的来信仍未读（[hasUnreadAfterSeq]），保留原计数，等它们被看到后随下一次回执清零。
+  void syncUnreadAfterReadReceipt(
+    String chatId, {
+    required bool hasUnreadAfterSeq,
+  }) {
+    if (_isDisposed || hasUnreadAfterSeq) return;
+    final chat = _findChatById(chatId);
+    if (chat == null || (chat.unreadCount <= 0 && !chat.hasMention)) return;
+    updateChat(chat.copyWith(unreadCount: 0, hasMention: false));
+  }
+
   /// 标记未读
   void markAsUnread(String chatId) {
     final chat = _findChatById(chatId);
