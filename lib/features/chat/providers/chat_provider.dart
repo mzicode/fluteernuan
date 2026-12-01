@@ -55,6 +55,41 @@ bool shouldIncrementRealtimeUnread({
   return messageSeq <= 0 || messageSeq > projectedLastMessageSeq;
 }
 
+/// 列表刷新不能把正在看的会话，或本地已读序号已经盖住的会话，再写回旧未读数。
+int chatUnreadAfterServerRefresh({
+  required bool chatIsOpen,
+  required int serverUnread,
+  required int serverLastSeq,
+  required int readThroughSeq,
+}) {
+  if (chatIsOpen) return 0;
+  if (readThroughSeq > 0 &&
+      serverLastSeq > 0 &&
+      serverLastSeq <= readThroughSeq) {
+    return 0;
+  }
+  return serverUnread;
+}
+
+bool chatMentionAfterServerRefresh({
+  required bool chatIsOpen,
+  required bool serverMention,
+  required int serverUnread,
+  required int serverLastSeq,
+  required int readThroughSeq,
+}) {
+  final unread = chatUnreadAfterServerRefresh(
+    chatIsOpen: chatIsOpen,
+    serverUnread: serverUnread,
+    serverLastSeq: serverLastSeq,
+    readThroughSeq: readThroughSeq,
+  );
+  final covered = chatIsOpen ||
+      (readThroughSeq > 0 && serverLastSeq > 0 && serverLastSeq <= readThroughSeq);
+  if (unread == 0 && covered) return false;
+  return serverMention;
+}
+
 String _chatProviderText({
   required String zhCN,
   String? zhTW,
@@ -573,6 +608,8 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   Timer? _deliveryReceiptTimer;
   final Map<String, int> _pendingDeliverySeqByChat = <String, int>{};
   String? _activeChatId; // 用户当前正在查看的聊天 ID，防止误加未读
+  /// 本地已经发出已读回执、或正在查看时覆盖到的消息序号。
+  final Map<String, int> _readThroughSeq = <String, int>{};
   /// 防止 WS 重连后并发执行多轮「全会话增量预取」
   bool _prefetchMissedMessagesRunning = false;
   bool _hotPrewarmRunning = false;
@@ -597,11 +634,14 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   /// 设置当前活跃聊天（进入聊天页面时调用）
   void setActiveChatId(String? chatId) {
     _activeChatId = chatId;
-    if (chatId != null && chatId.isNotEmpty) {
-      final chat = _findChatById(chatId);
-      if (chat != null && chat.hasMention) {
-        updateChat(chat.copyWith(hasMention: false));
-      }
+    if (chatId == null || chatId.isEmpty) return;
+    final chat = _findChatById(chatId);
+    if (chat == null) return;
+    if (chat.lastMessageSeq > (_readThroughSeq[chatId] ?? 0)) {
+      _readThroughSeq[chatId] = chat.lastMessageSeq;
+    }
+    if (chat.unreadCount > 0 || chat.hasMention) {
+      updateChat(chat.copyWith(unreadCount: 0, hasMention: false));
     }
   }
 
@@ -1679,10 +1719,11 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
         final isMuteNotice =
             isMemberMuteSystemMessage(candidate.content.text ?? '');
         if (!isSelf && !isSystemMsg && !isMuteNotice) {
-          if (shouldIncrementRealtimeUnread(
-            messageSeq: candidate.seq,
-            projectedLastMessageSeq: chat.lastMessageSeq,
-          )) {
+          if (_activeChatId != entry.key &&
+              shouldIncrementRealtimeUnread(
+                messageSeq: candidate.seq,
+                projectedLastMessageSeq: chat.lastMessageSeq,
+              )) {
             unreadDelta++;
           }
           if (currentUserId.isNotEmpty &&
@@ -1694,12 +1735,20 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
         }
       }
 
+      final viewingThisChat = _activeChatId == entry.key;
+      if (viewingThisChat && message.seq > (_readThroughSeq[entry.key] ?? 0)) {
+        _readThroughSeq[entry.key] = message.seq;
+      }
+      final nextUnread =
+          viewingThisChat ? 0 : chat.unreadCount + unreadDelta;
+      final nextMention =
+          viewingThisChat ? false : (mentionsMe ? true : chat.hasMention);
       if (previewMessage == null) {
         // 批次全是禁言通知：只推进 seq，不改预览文案
         updates[entry.key] = chat.copyWith(
-          unreadCount: chat.unreadCount + unreadDelta,
+          unreadCount: nextUnread,
           lastMessageSeq: message.seq,
-          hasMention: mentionsMe ? true : chat.hasMention,
+          hasMention: nextMention,
           lastMessageFailed: false,
         );
         continue;
@@ -1717,9 +1766,9 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
             _normalizePreviewSenderName(previewMessage.senderName),
         lastMessageType: preview.$2,
         lastMessageMediaUrl: _previewMediaUrlForMessage(previewMessage),
-        unreadCount: chat.unreadCount + unreadDelta,
+        unreadCount: nextUnread,
         lastMessageSeq: message.seq,
-        hasMention: mentionsMe ? true : chat.hasMention,
+        hasMention: nextMention,
         lastMessageFailed: false,
       );
       updates[entry.key] = updatedChat;
@@ -2786,8 +2835,19 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
                 lastMessageSender:
                     _normalizePreviewSenderName(userChat.lastMsgSender),
                 lastMessageMediaUrl: userChat.lastMsgMediaUrl,
-                unreadCount: userChat.unreadCount,
-                hasMention: userChat.hasMention,
+                unreadCount: chatUnreadAfterServerRefresh(
+                  chatIsOpen: _activeChatId == userChat.chatId,
+                  serverUnread: userChat.unreadCount,
+                  serverLastSeq: userChat.lastMsgSeq,
+                  readThroughSeq: _readThroughSeq[userChat.chatId] ?? 0,
+                ),
+                hasMention: chatMentionAfterServerRefresh(
+                  chatIsOpen: _activeChatId == userChat.chatId,
+                  serverMention: userChat.hasMention,
+                  serverUnread: userChat.unreadCount,
+                  serverLastSeq: userChat.lastMsgSeq,
+                  readThroughSeq: _readThroughSeq[userChat.chatId] ?? 0,
+                ),
                 isPinned: userChat.isPinned,
                 isMuted: userChat.isMuted,
                 pendingJoinRequestCount: userChat.pendingRequestCount ?? 0,
@@ -3013,8 +3073,19 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
                 lastMessageSender:
                     _normalizePreviewSenderName(userChat.lastMsgSender),
                 lastMessageMediaUrl: userChat.lastMsgMediaUrl,
-                unreadCount: userChat.unreadCount,
-                hasMention: userChat.hasMention,
+                unreadCount: chatUnreadAfterServerRefresh(
+                  chatIsOpen: _activeChatId == userChat.chatId,
+                  serverUnread: userChat.unreadCount,
+                  serverLastSeq: userChat.lastMsgSeq,
+                  readThroughSeq: _readThroughSeq[userChat.chatId] ?? 0,
+                ),
+                hasMention: chatMentionAfterServerRefresh(
+                  chatIsOpen: _activeChatId == userChat.chatId,
+                  serverMention: userChat.hasMention,
+                  serverUnread: userChat.unreadCount,
+                  serverLastSeq: userChat.lastMsgSeq,
+                  readThroughSeq: _readThroughSeq[userChat.chatId] ?? 0,
+                ),
                 isPinned: userChat.isPinned,
                 isMuted: userChat.isMuted,
                 pendingJoinRequestCount: userChat.pendingRequestCount ?? 0,
@@ -3856,16 +3927,25 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     updateChat(updatedChat);
   }
 
-  /// 已读回执发出后立即同步会话角标，不再等待服务器回推未读数。
-  /// 回执之后到达的来信仍未读（[hasUnreadAfterSeq]），保留原计数，等它们被看到后随下一次回执清零。
+  /// 已读回执发出后立即把角标改成回执之后还剩的来信数。
+  /// 正在查看的会话直接归零。列表刷新若序号没有超过这次回执，不能再写回旧未读数。
   void syncUnreadAfterReadReceipt(
     String chatId, {
-    required bool hasUnreadAfterSeq,
+    required int remainingUnread,
+    required int readThroughSeq,
   }) {
-    if (_isDisposed || hasUnreadAfterSeq) return;
+    if (_isDisposed) return;
+    if (readThroughSeq > (_readThroughSeq[chatId] ?? 0)) {
+      _readThroughSeq[chatId] = readThroughSeq;
+    }
     final chat = _findChatById(chatId);
-    if (chat == null || (chat.unreadCount <= 0 && !chat.hasMention)) return;
-    updateChat(chat.copyWith(unreadCount: 0, hasMention: false));
+    if (chat == null) return;
+    final next = _activeChatId == chatId
+        ? 0
+        : (remainingUnread < 0 ? 0 : remainingUnread);
+    final mention = next > 0 && chat.hasMention;
+    if (chat.unreadCount == next && chat.hasMention == mention) return;
+    updateChat(chat.copyWith(unreadCount: next, hasMention: mention));
   }
 
   /// 标记未读

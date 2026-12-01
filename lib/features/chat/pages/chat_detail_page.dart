@@ -26,6 +26,7 @@ import 'package:visibility_detector/visibility_detector.dart';
 import '../../../core/services/api/api_client.dart';
 import '../../../core/constants/message_limits.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/router/safe_pop.dart';
 import '../../../core/i18n/server_message_localizer.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/system_ui_styles.dart';

@@ -18,7 +18,7 @@ extension _ChatDetailPageFlow on _ChatDetailPageState {
   /// 处理返回按钮点击
   void _handleBackButton() {
     _cleanupOnExit();
-    Navigator.of(context).pop();
+    popPage(context);
   }
 
   void _onScroll() {

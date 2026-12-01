@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -59,6 +60,7 @@ void main() {
 
     expect(normalized.extension, 'jpg');
     expect(normalized.mimeType, 'image/jpeg');
+    expect(calls.single.first, '-nostdin');
     expect(calls.single.last.endsWith('.jpg'), isTrue);
 
     final missing = OutgoingMediaNormalizer(
@@ -169,5 +171,33 @@ void main() {
     expect(output, r'C:\videos\clip.mp4');
     expect(OutgoingMediaFormat.isConvertibleVideoExtension('mkv'), isTrue);
     expect(OutgoingMediaFormat.isDirectVideoExtension('mp4'), isTrue);
+  });
+
+  test('a hung image conversion fails instead of waiting forever', () async {
+    final temp = await Directory.systemTemp.createTemp('nuanlin-hang-test');
+    addTearDown(() => temp.delete(recursive: true));
+    final source = File('${temp.path}/shot.bmp');
+    await source.writeAsBytes(<int>[0x42, 0x4d, 0x00, 0x00]);
+    final normalizer = OutgoingMediaNormalizer(
+      ffmpegPath: () => 'ffmpeg',
+      tempDirectory: temp,
+      imageTimeout: const Duration(milliseconds: 40),
+      run: (_, __) => Completer<FfmpegRunResult>().future,
+    );
+
+    expect(
+      normalizer.normalizeImagePath(
+        source.path,
+        convertCameraOriginals: true,
+        windowsConverterRequired: true,
+      ),
+      throwsA(
+        isA<OutgoingMediaConversionException>().having(
+          (error) => error.converterMissing,
+          'converterMissing',
+          isFalse,
+        ),
+      ),
+    );
   });
 }

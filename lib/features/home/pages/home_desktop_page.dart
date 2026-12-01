@@ -108,6 +108,9 @@ class DesktopProfileInfo {
   final String? chatId; // 用于用户资料页
   final dynamic momentData; // 用于动态详情
 
+  /// 从群资料再打开成员资料时，返回先回到这一层，而不是直接关掉面板。
+  final DesktopProfileInfo? previous;
+
   const DesktopProfileInfo({
     required this.type,
     required this.id,
@@ -115,9 +118,48 @@ class DesktopProfileInfo {
     this.avatar,
     this.chatId,
     this.momentData,
+    this.previous,
   });
 
   static const none = DesktopProfileInfo(type: DesktopPanelType.none, id: '');
+
+  DesktopProfileInfo withoutStack() {
+    return DesktopProfileInfo(
+      type: type,
+      id: id,
+      name: name,
+      avatar: avatar,
+      chatId: chatId,
+      momentData: momentData,
+    );
+  }
+}
+
+/// 在右侧面板打开用户资料。已有群资料时记下上一层，返回可以回到群资料。
+void openDesktopUserProfile(
+  WidgetRef ref, {
+  required String userId,
+  String? name,
+  String? avatar,
+  String? chatId,
+}) {
+  final current = ref.read(desktopProfileProvider);
+  if (current.type == DesktopPanelType.user && current.id == userId) return;
+  ref.read(desktopProfileProvider.notifier).state = DesktopProfileInfo(
+    type: DesktopPanelType.user,
+    id: userId,
+    name: name,
+    avatar: avatar,
+    chatId: chatId,
+    previous: current.type == DesktopPanelType.none ? null : current.withoutStack(),
+  );
+}
+
+/// 关闭当前资料面板。有上一层时回到上一层，否则回到聊天。
+void closeDesktopProfile(WidgetRef ref) {
+  final current = ref.read(desktopProfileProvider);
+  ref.read(desktopProfileProvider.notifier).state =
+      current.previous ?? DesktopProfileInfo.none;
 }
 
 // 兼容旧代码的别名

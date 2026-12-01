@@ -295,13 +295,21 @@ Future<List<ForwardTargetBatchResult>> forwardMessagesToTargetsReliably(
 ///
 /// 之前的消息已随回执全部视为已读；自己发的、系统消息和已撤回（不渲染）的消息不计入。
 bool hasUnreadIncomingAfter(Iterable<MessageItem> messages, int seq) {
-  return messages.any(
-    (message) =>
-        !message.isOutgoing &&
+  return unreadIncomingAfter(messages, seq) > 0;
+}
+
+/// 已读回执序号之后，当前窗口里还有多少条来信没被这条回执覆盖。
+int unreadIncomingAfter(Iterable<MessageItem> messages, int seq) {
+  var count = 0;
+  for (final message in messages) {
+    if (!message.isOutgoing &&
         !message.isDeleted &&
         message.type != MessageItemType.system &&
-        message.seq > seq,
-  );
+        message.seq > seq) {
+      count++;
+    }
+  }
+  return count;
 }
 
 String _messageProviderStickerMediaUrl(String? url) {
@@ -2140,10 +2148,11 @@ final messageListProvider = StateNotifierProvider.family
       ref.read(messageSendFailureProvider(chatId).notifier).state =
           MessageSendFailure(message);
     },
-    onReadReceiptFlushed: (hasUnreadAfterSeq) {
+    onReadReceiptFlushed: (remainingUnread, readThroughSeq) {
       ref.read(chatListProvider.notifier).syncUnreadAfterReadReceipt(
             chatId,
-            hasUnreadAfterSeq: hasUnreadAfterSeq,
+            remainingUnread: remainingUnread,
+            readThroughSeq: readThroughSeq,
           );
     },
   );
@@ -2159,8 +2168,10 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
   final ApiClient _apiClient;
   final void Function(String message)? _onSendFailure;
 
-  /// 已读回执发出时通知会话列表同步角标；参数表示回执之后是否还有未读来信。
-  final void Function(bool hasUnreadAfterSeq)? _onReadReceiptFlushed;
+  /// 已读回执发出时通知会话列表同步角标。
+  /// 第一个参数是回执之后仍未读的来信条数，第二个参数是这条回执覆盖到的序号。
+  final void Function(int remainingUnread, int readThroughSeq)?
+      _onReadReceiptFlushed;
   late final S3DirectUploadService _s3DirectUpload =
       S3DirectUploadService(_apiClient);
   final String _currentUserId;
@@ -2227,7 +2238,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     this._apiClient,
     this._currentUserId, {
     void Function(String message)? onSendFailure,
-    void Function(bool hasUnreadAfterSeq)? onReadReceiptFlushed,
+    void Function(int remainingUnread, int readThroughSeq)? onReadReceiptFlushed,
   })  : _onSendFailure = onSendFailure,
         _onReadReceiptFlushed = onReadReceiptFlushed,
         super(const []) {
@@ -2756,6 +2767,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
         unawaited(_deltaSyncAfterReconnect());
       }
     }
+    _markOpenChatThroughLatestIfActive();
   }
 
   @override
@@ -3160,7 +3172,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     if (seq <= 0) return;
     _pendingReadReceiptSeq = 0;
     // 会话角标不能等服务器回推未读数：回执一发出就同步本地角标，只保留回执之后到达的来信。
-    _onReadReceiptFlushed?.call(hasUnreadIncomingAfter(state, seq));
+    _onReadReceiptFlushed?.call(unreadIncomingAfter(state, seq), seq);
     try {
       await _chatService.markAsRead(chatId, msgSeq: seq);
     } catch (error) {
@@ -3431,11 +3443,31 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
   void setActive(bool active) {
     final wasInactive = !_isActive && active;
     _isActive = active;
+    if (active) {
+      _markOpenChatThroughLatestIfActive();
+    }
     // When becoming active again, run a delta sync to catch up after reconnect.
     // 重新可见时不能假设 WS 覆盖了后台期间事件，主动按 seq 做一次可靠同步。
     if (wasInactive) {
       Future.microtask(() => ensureReliableSync(reason: 'active'));
     }
+  }
+
+  /// 当前会话正在被查看时，直接把已读推进到最新来信。
+  /// Windows 上 VisibilityDetector 经常不回调，只靠曝光会让角标一直留着。
+  void _markOpenChatThroughLatestIfActive() {
+    if (!_isActive || !mounted) return;
+    var maxSeq = 0;
+    for (final message in state) {
+      if (message.isOutgoing ||
+          message.isDeleted ||
+          message.type == MessageItemType.system) {
+        continue;
+      }
+      if (message.seq > maxSeq) maxSeq = message.seq;
+    }
+    if (maxSeq <= 0) return;
+    _markAsReadUpToSeq(maxSeq);
   }
 
   Future<void> initialize() async {
@@ -3447,31 +3479,36 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
       unawaited(_recoverPendingDirectUploads(reason: 'initialize'));
     } finally {
       _isInitializing = false;
+      _markOpenChatThroughLatestIfActive();
     }
   }
 
   Future<void> ensureReliableSync({String reason = 'manual'}) async {
     // 顺序固定为恢复未完成上传、发送离线队列、再拉服务端增量，避免补洞覆盖待发送状态。
     if (!mounted) return;
-    debugPrint('[Message] Reliable sync start: chatId=$chatId reason=$reason');
+    try {
+      debugPrint('[Message] Reliable sync start: chatId=$chatId reason=$reason');
 
-    await _recoverPendingDirectUploads(reason: reason);
-    if (!mounted) return;
-    await OfflineMessageQueue().processPending();
-    if (!mounted) return;
+      await _recoverPendingDirectUploads(reason: reason);
+      if (!mounted) return;
+      await OfflineMessageQueue().processPending();
+      if (!mounted) return;
 
-    if (state.isEmpty || _maxKnownSeq() == 0) {
-      await loadMessages();
-      return;
+      if (state.isEmpty || _maxKnownSeq() == 0) {
+        await loadMessages();
+        return;
+      }
+
+      await _deltaSyncAfterReconnect();
+      if (!mounted) return;
+
+      await _reconcileRecentMessages();
+      if (!mounted) return;
+
+      await _backfillInitialHistoryWindow();
+    } finally {
+      _markOpenChatThroughLatestIfActive();
     }
-
-    await _deltaSyncAfterReconnect();
-    if (!mounted) return;
-
-    await _reconcileRecentMessages();
-    if (!mounted) return;
-
-    await _backfillInitialHistoryWindow();
   }
 
   Future<void> _reconcileRecentMessages() async {

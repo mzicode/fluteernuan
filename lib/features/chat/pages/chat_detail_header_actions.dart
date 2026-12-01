@@ -374,11 +374,12 @@ extension _ChatDetailHeaderActions on _ChatDetailPageState {
     String? name,
     String? avatar,
   }) {
-    ref.read(desktopProfileProvider.notifier).state = DesktopProfileInfo(
-      type: DesktopPanelType.user,
-      id: userId,
+    openDesktopUserProfile(
+      ref,
+      userId: userId,
       name: name,
       avatar: avatar,
+      chatId: widget.chatId,
     );
   }
 

@@ -100,29 +100,89 @@ void main() {
       final notifier = createChatList();
       notifier.seed([_chat()]);
 
-      notifier.syncUnreadAfterReadReceipt('chat-1', hasUnreadAfterSeq: false);
+      notifier.syncUnreadAfterReadReceipt(
+        'chat-1',
+        remainingUnread: 0,
+        readThroughSeq: 10,
+      );
 
       final chat = notifier.state.allChats.single;
       expect(chat.unreadCount, 0);
       expect(chat.hasMention, isFalse);
     });
 
-    test('keeps the badge for messages that arrived after the receipt', () {
+    test('reduces the badge to messages that arrived after the receipt', () {
       final notifier = createChatList();
       notifier.seed([_chat()]);
 
-      notifier.syncUnreadAfterReadReceipt('chat-1', hasUnreadAfterSeq: true);
+      notifier.syncUnreadAfterReadReceipt(
+        'chat-1',
+        remainingUnread: 1,
+        readThroughSeq: 10,
+      );
 
-      expect(notifier.state.allChats.single.unreadCount, 3);
+      expect(notifier.state.allChats.single.unreadCount, 1);
+    });
+
+    test('opening the chat clears the badge immediately', () {
+      final notifier = createChatList();
+      notifier.seed([_chat(unreadCount: 4)]);
+
+      notifier.setActiveChatId('chat-1');
+
+      expect(notifier.state.allChats.single.unreadCount, 0);
+      expect(notifier.state.allChats.single.hasMention, isFalse);
     });
 
     test('is a no-op for an unknown chat', () {
       final notifier = createChatList();
       notifier.seed([_chat()]);
 
-      notifier.syncUnreadAfterReadReceipt('chat-404', hasUnreadAfterSeq: false);
+      notifier.syncUnreadAfterReadReceipt(
+        'chat-404',
+        remainingUnread: 0,
+        readThroughSeq: 10,
+      );
 
       expect(notifier.state.allChats.single.unreadCount, 3);
+    });
+  });
+
+  group('chatUnreadAfterServerRefresh', () {
+    test('drops a stale server count after the local receipt covers it', () {
+      expect(
+        chatUnreadAfterServerRefresh(
+          chatIsOpen: false,
+          serverUnread: 8,
+          serverLastSeq: 20,
+          readThroughSeq: 20,
+        ),
+        0,
+      );
+    });
+
+    test('keeps the server count when a newer message exists', () {
+      expect(
+        chatUnreadAfterServerRefresh(
+          chatIsOpen: false,
+          serverUnread: 2,
+          serverLastSeq: 21,
+          readThroughSeq: 20,
+        ),
+        2,
+      );
+    });
+
+    test('clears the open chat even if the server still reports unread', () {
+      expect(
+        chatUnreadAfterServerRefresh(
+          chatIsOpen: true,
+          serverUnread: 8,
+          serverLastSeq: 30,
+          readThroughSeq: 0,
+        ),
+        0,
+      );
     });
   });
 }

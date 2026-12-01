@@ -1,5 +1,6 @@
 // 文件用途：把 Windows 上选中的非常规图片和视频转成聊天双方都能打开的 JPEG / MP4。
 // 核心逻辑：JPEG、PNG、GIF、WebP 和已支持的视频原样上传；BMP、剪贴板位图、HEIC 转 JPEG，MKV/WMV 等转 H.264 MP4。
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -62,6 +63,8 @@ class OutgoingMediaNormalizer {
     String? Function()? ffprobePath,
     this.run,
     this.tempDirectory,
+    this.imageTimeout = const Duration(seconds: 20),
+    this.videoTimeout = const Duration(seconds: 90),
   })  : _ffmpegPath = ffmpegPath,
         _ffprobePath = ffprobePath;
 
@@ -69,6 +72,8 @@ class OutgoingMediaNormalizer {
   final String? Function()? _ffprobePath;
   final FfmpegCommandRunner? run;
   final Directory? tempDirectory;
+  final Duration imageTimeout;
+  final Duration videoTimeout;
   static int _tempSequence = 0;
 
   Future<NormalizedOutgoingImage> normalizeImageBytes(
@@ -117,6 +122,7 @@ class OutgoingMediaNormalizer {
         ffmpeg: ffmpeg,
         inputPath: input.path,
         outputPath: output.path,
+        timeout: imageTimeout,
       );
       final converted = await output.readAsBytes();
       if (converted.isEmpty) {
@@ -169,6 +175,7 @@ class OutgoingMediaNormalizer {
       ffmpeg: ffmpeg,
       inputPath: sourcePath,
       outputPath: output.path,
+      timeout: imageTimeout,
     );
     return output.path;
   }
@@ -193,7 +200,7 @@ class OutgoingMediaNormalizer {
     final output = _tempFile('video', 'mp4');
     final codec = await _videoCodec(ffmpeg, sourcePath);
     if (codec == 'h264' || codec == 'hevc' || codec == 'h265') {
-      final remux = await _run(ffmpeg, [
+      final remux = await _run(ffmpeg, videoTimeout, [
         '-hide_banner',
         '-loglevel',
         'error',
@@ -218,7 +225,7 @@ class OutgoingMediaNormalizer {
       await _deleteQuietly(output);
     }
 
-    final encoded = await _run(ffmpeg, [
+    final encoded = await _run(ffmpeg, videoTimeout, [
       '-hide_banner',
       '-loglevel',
       'error',
@@ -246,7 +253,7 @@ class OutgoingMediaNormalizer {
     if (await _usableOutput(encoded, output)) return output.path;
     await _deleteQuietly(output);
 
-    final fallback = await _run(ffmpeg, [
+    final fallback = await _run(ffmpeg, videoTimeout, [
       '-hide_banner',
       '-loglevel',
       'error',
@@ -281,8 +288,9 @@ class OutgoingMediaNormalizer {
     required String ffmpeg,
     required String inputPath,
     required String outputPath,
+    required Duration timeout,
   }) async {
-    final result = await _run(ffmpeg, [
+    final result = await _run(ffmpeg, timeout, [
       '-hide_banner',
       '-loglevel',
       'error',
@@ -304,7 +312,7 @@ class OutgoingMediaNormalizer {
   Future<String?> _videoCodec(String ffmpeg, String sourcePath) async {
     final probe = _resolveFfprobe(ffmpeg);
     if (probe == null) return null;
-    final result = await _run(probe, [
+    final result = await _run(probe, imageTimeout, [
       '-v',
       'error',
       '-select_streams',
@@ -322,11 +330,25 @@ class OutgoingMediaNormalizer {
 
   Future<FfmpegRunResult> _run(
     String executable,
+    Duration timeout,
     List<String> arguments,
-  ) {
+  ) async {
+    final args = arguments.contains('-nostdin')
+        ? arguments
+        : <String>['-nostdin', ...arguments];
     final runner = run;
-    if (runner != null) return runner(executable, arguments);
-    return _defaultRun(executable, arguments);
+    try {
+      if (runner != null) {
+        return await runner(executable, args).timeout(timeout);
+      }
+      final result = await _defaultRun(executable, args, timeout: timeout);
+      if (result.exitCode == -1 && result.stderr == 'timed out') {
+        throw const OutgoingMediaConversionException.failed('timed out');
+      }
+      return result;
+    } on TimeoutException {
+      throw const OutgoingMediaConversionException.failed('timed out');
+    }
   }
 
   String? _resolveFfmpeg() {
@@ -379,19 +401,29 @@ String? bundledFfmpegPath() {
 
 Future<FfmpegRunResult> _defaultRun(
   String executable,
-  List<String> arguments,
-) async {
-  final result = await Process.run(
-    executable,
-    arguments,
-    stdoutEncoding: utf8,
-    stderrEncoding: utf8,
-  );
-  return FfmpegRunResult(
-    exitCode: result.exitCode,
-    stdout: '${result.stdout}',
-    stderr: '${result.stderr}',
-  );
+  List<String> arguments, {
+  required Duration timeout,
+}) async {
+  final process = await Process.start(executable, arguments);
+  final stdoutBuffer = StringBuffer();
+  final stderrBuffer = StringBuffer();
+  final stdoutDone =
+      process.stdout.transform(utf8.decoder).forEach(stdoutBuffer.write);
+  final stderrDone =
+      process.stderr.transform(utf8.decoder).forEach(stderrBuffer.write);
+  try {
+    final exitCode = await process.exitCode.timeout(timeout);
+    await stdoutDone;
+    await stderrDone;
+    return FfmpegRunResult(
+      exitCode: exitCode,
+      stdout: stdoutBuffer.toString(),
+      stderr: stderrBuffer.toString(),
+    );
+  } on TimeoutException {
+    process.kill();
+    return const FfmpegRunResult(exitCode: -1, stderr: 'timed out');
+  }
 }
 
 Future<Uint8List> _readHeader(File file) async {

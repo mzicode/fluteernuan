@@ -538,9 +538,7 @@ class _GroupProfilePageState extends ConsumerState<GroupProfilePage> {
               icon: Icon(Icons.arrow_back_ios, size: 20, color: iconColor),
               onPressed: () {
                 if (widget.isDesktopPanel) {
-                  // 桌面面板模式：关闭资料页，返回聊天
-                  ref.read(desktopProfileProvider.notifier).state =
-                      DesktopProfileInfo.none;
+                  closeDesktopProfile(ref);
                 } else {
                   popPage(context);
                 }
@@ -1880,7 +1878,19 @@ class _GroupProfilePageState extends ConsumerState<GroupProfilePage> {
           en: 'View Profile',
         ),
         onTap: () {
+          final openInPanel = widget.isDesktopPanel ||
+              PlatformUtils.useDesktopLayout(context);
           Navigator.pop(context);
+          if (openInPanel) {
+            openDesktopUserProfile(
+              ref,
+              userId: member.userId,
+              name: member.displayName,
+              avatar: member.avatar,
+              chatId: widget.groupId,
+            );
+            return;
+          }
           context.push(
             '/user/${member.userId}?name=${Uri.encodeComponent(member.displayName)}${member.avatar != null ? '&avatar=${Uri.encodeComponent(member.avatar!)}' : ''}',
           );

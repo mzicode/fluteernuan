@@ -139,4 +139,34 @@ void main() {
       });
     });
   }
+
+  testWidgets('leaves a page that has nothing to pop and returns home',
+      (tester) async {
+    final router = GoRouter(
+      initialLocation: '/stuck',
+      routes: [
+        GoRoute(
+          path: '/home',
+          builder: (context, state) => const Text('home again'),
+        ),
+        GoRoute(
+          path: '/stuck',
+          builder: (context, state) => Scaffold(
+            body: TextButton(
+              onPressed: () => popPage(context),
+              child: const Text('leave stuck page'),
+            ),
+          ),
+        ),
+      ],
+    );
+    await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('leave stuck page'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('leave stuck page'), findsNothing);
+    expect(find.text('home again'), findsOneWidget);
+  });
 }

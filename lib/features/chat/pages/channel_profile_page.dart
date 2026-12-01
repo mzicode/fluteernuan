@@ -181,9 +181,7 @@ class _ChannelProfilePageState extends ConsumerState<ChannelProfilePage> {
               ),
               onPressed: () {
                 if (widget.isDesktopPanel) {
-                  // 桌面面板模式：关闭资料页，返回聊天
-                  ref.read(desktopProfileProvider.notifier).state =
-                      DesktopProfileInfo.none;
+                  closeDesktopProfile(ref);
                 } else {
                   popPage(context);
                 }

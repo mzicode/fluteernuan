@@ -72,7 +72,7 @@ class ImageCompressUtil {
         quality: targetQuality ?? quality,
         format: CompressFormat.jpeg,
         keepExif: false, // 移除 EXIF 信息以减少体积
-      );
+      ).timeout(const Duration(seconds: 8), onTimeout: () => null);
 
       if (result == null) {
         debugPrint('[ImageCompress] Failed, using original');
@@ -114,7 +114,7 @@ class ImageCompressUtil {
         minHeight: targetHeight ?? maxHeight,
         quality: targetQuality ?? quality,
         format: CompressFormat.jpeg,
-      );
+      ).timeout(const Duration(seconds: 8), onTimeout: () => null);
       return result;
     } catch (e) {
       debugPrint('[ImageCompress] Error: $e');

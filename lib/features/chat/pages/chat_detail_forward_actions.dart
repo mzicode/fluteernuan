@@ -45,14 +45,18 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
     var searchQuery = '';
     var isSubmitting = false;
 
+    unawaited(
+      ref.read(contactListProvider.notifier).loadFromServer(force: true),
+    );
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (sheetContext) => StatefulBuilder(
+      builder: (sheetContext) => Consumer(
+        builder: (context, sheetRef, _) => StatefulBuilder(
         builder: (sheetContext, setSheetState) {
-          final contacts = ref
-              .read(contactListProvider)
+          final contacts = sheetRef
+              .watch(contactListProvider)
               .where((contact) =>
                   (contact.uuid?.trim().isNotEmpty ?? false) ||
                   contact.id.trim().isNotEmpty)
@@ -311,6 +315,7 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
             ),
           );
         },
+        ),
       ),
     );
   }
@@ -322,13 +327,17 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
     var searchQuery = '';
     var isSubmitting = false;
 
+    unawaited(
+      ref.read(chatListProvider.notifier).silentRefresh(bypassDebounce: true),
+    );
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (sheetContext) => StatefulBuilder(
+      builder: (sheetContext) => Consumer(
+        builder: (context, sheetRef, _) => StatefulBuilder(
         builder: (sheetContext, setSheetState) {
-          final chatState = ref.read(chatListProvider);
+          final chatState = sheetRef.watch(chatListProvider);
           final groups = [
             ...chatState.pinnedChats,
             ...chatState.regularChats,
@@ -548,6 +557,7 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
             ),
           );
         },
+        ),
       ),
     );
   }

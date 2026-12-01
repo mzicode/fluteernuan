@@ -157,6 +157,16 @@ extension _ChatDetailGroupMemberList on _GroupInfoSheet {
                           : null,
                       onTap: myRole >= 2
                           ? () {
+                              if (PlatformUtils.useDesktopLayout(context)) {
+                                openDesktopUserProfile(
+                                  ref,
+                                  userId: member.userId,
+                                  name: member.displayName,
+                                  avatar: member.avatar,
+                                  chatId: groupId,
+                                );
+                                return;
+                              }
                               Navigator.of(context).push(
                                 MaterialPageRoute(
                                   builder: (context) => UserProfilePage(
