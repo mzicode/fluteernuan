@@ -256,6 +256,23 @@ extension _ChatDetailEditDeleteActions on _ChatDetailPageState {
     });
   }
 
+  /// 全选或取消当前已加载的消息。只作用于已经显示出来的消息。
+  void _toggleSelectAllLoadedMessages(Iterable<String> messageIds) {
+    final ids = messageIds.where((id) => id.isNotEmpty).toSet();
+    if (ids.isEmpty) return;
+    GlobalHaptics.selection();
+    _updateState(() {
+      final allSelected = ids.every(_selectedMessageIds.contains);
+      if (allSelected) {
+        _selectedMessageIds.removeAll(ids);
+        if (_selectedMessageIds.isEmpty) _isSelectionMode = false;
+      } else {
+        _isSelectionMode = true;
+        _selectedMessageIds.addAll(ids);
+      }
+    });
+  }
+
   /// 切换消息选中状态
   void _toggleMessageSelection(String messageId) {
     GlobalHaptics.selection();

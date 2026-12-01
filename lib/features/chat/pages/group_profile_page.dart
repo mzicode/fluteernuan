@@ -1606,9 +1606,9 @@ class _GroupProfilePageState extends ConsumerState<GroupProfilePage> {
         ),
         message: _groupProfileText(
           context,
-          zhCN: '仅清空你自己的聊天记录，其他群成员不受影响。此操作无法撤销。',
-          zhTW: '僅清空你自己的聊天記錄，其他群成員不受影響。此操作無法復原。',
-          en: 'This only clears your own chat history. Other members are not affected. This cannot be undone.',
+          zhCN: '清空你自己的聊天记录，并把这个会话从列表删除。不会退出群聊，其他成员不受影响。此操作无法撤销。',
+          zhTW: '清空你自己的聊天記錄，並把這個會話從列表刪除。不會退出群聊，其他成員不受影響。此操作無法復原。',
+          en: 'Clear your own chat history and remove the conversation from the list. You will not leave the group, and other members are not affected. This cannot be undone.',
         ),
         actions: [
           _TGActionSheetItem(
@@ -1633,7 +1633,11 @@ class _GroupProfilePageState extends ConsumerState<GroupProfilePage> {
     try {
       final ok = await ref
           .read(chatListProvider.notifier)
-          .clearChatHistoryThoroughly(widget.groupId);
+          .clearChatHistoryThoroughly(
+            widget.groupId,
+            removeConversation: true,
+          );
+      if (ok) closeDesktopChatIfOpen(ref, widget.groupId);
 
       if (!mounted) return;
 

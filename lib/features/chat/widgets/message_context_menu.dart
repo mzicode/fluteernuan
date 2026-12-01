@@ -380,12 +380,12 @@ class _MessageContextMenuState extends State<MessageContextMenu>
     final actions = _desktopMenuActions(context);
     const itemWidth = 64.0;
     const maxItemsPerRow = 5;
-    final visibleCount = actions.length > 10 ? 10 : actions.length;
+    final visibleCount = actions.length;
     final itemsPerRow = visibleCount <= maxItemsPerRow
         ? (visibleCount < 1 ? 1 : visibleCount)
-        : ((visibleCount + 1) ~/ 2).clamp(1, maxItemsPerRow);
+        : maxItemsPerRow;
     final menuWidth = itemsPerRow * itemWidth + 16;
-    final rowCount = (visibleCount / itemsPerRow).ceil().clamp(1, 2);
+    final rowCount = (visibleCount / itemsPerRow).ceil().clamp(1, 99);
     final menuHeight = 48.0 + 6 + rowCount * 62 + 16;
 
     double left = widget.tapPosition.dx;
@@ -591,8 +591,7 @@ class _MessageContextMenuState extends State<MessageContextMenu>
     double menuWidth,
     List<_MobileMenuAction> actions,
   ) {
-    final visible =
-        actions.length > 10 ? actions.sublist(0, 10) : actions;
+    final visible = actions;
     const itemWidth = 64.0;
 
     return Container(
@@ -1380,7 +1379,7 @@ class _MessageContextMenuState extends State<MessageContextMenu>
             mainAxisSpacing: 4,
             crossAxisSpacing: 2,
           ),
-          itemCount: actions.length > 10 ? 10 : actions.length,
+          itemCount: actions.length,
           itemBuilder: (context, index) {
             final action = actions[index];
             return _buildGridMenuItem(action: action, isDark: isDark);

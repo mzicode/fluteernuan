@@ -1929,8 +1929,12 @@ class _ChatPageState extends ConsumerState<ChatPage>
 
     var failed = 0;
     for (final chatId in ids) {
-      // 彻底清除记录（服务端 clear + 本地消息），会话仍保留。
-      final ok = await notifier.clearChatHistoryThoroughly(chatId);
+      // 彻底清除记录，再从列表移除会话。不退群、不删好友。
+      final ok = await notifier.clearChatHistoryThoroughly(
+        chatId,
+        removeConversation: true,
+      );
+      if (ok) closeDesktopChatIfOpen(ref, chatId);
       if (!ok) failed++;
     }
     if (!mounted) return;
@@ -2084,6 +2088,23 @@ class _ChatPageState extends ConsumerState<ChatPage>
         // 先确认「清除聊天记录」，避免被理解成退群/删好友。
         _showClearChatHistoryConfirm(context, ref, chat);
         break;
+      case SwipeAction.multiSelect:
+        ref.read(chatEditModeProvider.notifier).state = true;
+        setState(() {
+          _selectedChatIds
+            ..clear()
+            ..add(chat.id);
+        });
+        break;
+      case SwipeAction.selectAll:
+        final ids = _getChatList(ref.read(chatListProvider)).map((item) => item.id);
+        ref.read(chatEditModeProvider.notifier).state = true;
+        setState(() {
+          _selectedChatIds
+            ..clear()
+            ..addAll(ids);
+        });
+        break;
     }
   }
 
@@ -2100,26 +2121,26 @@ class _ChatPageState extends ConsumerState<ChatPage>
       case ChatItemType.group:
         return _chatPageText(
           context,
-          zhCN: '将清除「$name」的本地聊天记录。\n\n清除后不会退出群聊，其他成员不受影响。',
-          zhTW: '將清除「$name」的本機聊天記錄。\n\n清除後不會退出群聊，其他成員不受影響。',
+          zhCN: '将清除「$name」的聊天记录，并把这个会话从列表删除。\n\n不会退出群聊，其他成员不受影响。',
+          zhTW: '將清除「$name」的聊天記錄，並把這個會話從列表刪除。\n\n不會退出群聊，其他成員不受影響。',
           en:
-              'Clear the local chat history of "$name".\n\nYou will not leave the group, and other members are not affected.',
+              'Clear the chat history of "$name" and remove the conversation from the list.\n\nYou will not leave the group, and other members are not affected.',
         );
       case ChatItemType.channel:
         return _chatPageText(
           context,
-          zhCN: '将清除「$name」的本地聊天记录。\n\n清除后不会取消订阅，其他订阅者不受影响。',
-          zhTW: '將清除「$name」的本機聊天記錄。\n\n清除後不會取消訂閱，其他訂閱者不受影響。',
+          zhCN: '将清除「$name」的聊天记录，并把这个会话从列表删除。\n\n不会取消订阅，其他订阅者不受影响。',
+          zhTW: '將清除「$name」的聊天記錄，並把這個會話從列表刪除。\n\n不會取消訂閱，其他訂閱者不受影響。',
           en:
-              'Clear the local chat history of "$name".\n\nYou will not unsubscribe, and other subscribers are not affected.',
+              'Clear the chat history of "$name" and remove the conversation from the list.\n\nYou will not unsubscribe, and other subscribers are not affected.',
         );
       case ChatItemType.private:
         return _chatPageText(
           context,
-          zhCN: '将清除与「$name」的本地聊天记录。\n\n清除后不会删除好友，对方不受影响。',
-          zhTW: '將清除與「$name」的本機聊天記錄。\n\n清除後不會刪除好友，對方不受影響。',
+          zhCN: '将清除与「$name」的聊天记录，并把这个会话从列表删除。\n\n不会删除好友，对方不受影响。',
+          zhTW: '將清除與「$name」的聊天記錄，並把這個會話從列表刪除。\n\n不會刪除好友，對方不受影響。',
           en:
-              'Clear the local chat history with "$name".\n\nThe friend relationship will not be removed, and the other person is not affected.',
+              'Clear the chat history with "$name" and remove the conversation from the list.\n\nThe friend will not be removed, and the other person is not affected.',
         );
     }
   }
@@ -2175,7 +2196,11 @@ class _ChatPageState extends ConsumerState<ChatPage>
               Navigator.pop(context);
               final ok = await ref
                   .read(chatListProvider.notifier)
-                  .clearChatHistoryThoroughly(chat.id);
+                  .clearChatHistoryThoroughly(
+                    chat.id,
+                    removeConversation: true,
+                  );
+              if (ok) closeDesktopChatIfOpen(ref, chat.id);
               if (!mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
@@ -2325,24 +2350,24 @@ class _ChatPageState extends ConsumerState<ChatPage>
                     subtitle: chat.type == ChatItemType.group
                         ? _chatPageText(
                             context,
-                            zhCN: '清除本地记录，不会退出群聊',
-                            zhTW: '清除本機記錄，不會退出群聊',
-                            en: 'Clear local history. You will not leave the group',
+                            zhCN: '清除记录并从列表删除，不会退出群聊',
+                            zhTW: '清除記錄並從列表刪除，不會退出群聊',
+                            en: 'Clear history and remove the chat. You will not leave the group',
                           )
                         : chat.type == ChatItemType.private
                             ? _chatPageText(
                                 context,
-                                zhCN: '清除本地记录，不会删除好友',
-                                zhTW: '清除本機記錄，不會刪除好友',
+                                zhCN: '清除记录并从列表删除，不会删除好友',
+                                zhTW: '清除記錄並從列表刪除，不會刪除好友',
                                 en:
-                                    'Clear local history. The friend will not be removed',
+                                    'Clear history and remove the chat. The friend will not be removed',
                               )
                             : _chatPageText(
                                 context,
-                                zhCN: '清除本地记录，不会取消订阅',
-                                zhTW: '清除本機記錄，不會取消訂閱',
+                                zhCN: '清除记录并从列表删除，不会取消订阅',
+                                zhTW: '清除記錄並從列表刪除，不會取消訂閱',
                                 en:
-                                    'Clear local history. You will not unsubscribe',
+                                    'Clear history and remove the chat. You will not unsubscribe',
                               ),
                     isDark: isDark,
                     isDestructive: true,

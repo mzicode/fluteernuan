@@ -319,6 +319,14 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
         .toList(growable: false);
     final canForwardSelected = count > 0 &&
         selectedMessages.every((message) => message.isForwardableContent);
+    final selectableIds = _visibleChatMessages(
+      ref.watch(messageListProvider(widget.chatId)),
+    )
+        .where((message) => message.type != MessageItemType.system)
+        .map((message) => message.id)
+        .toList(growable: false);
+    final allLoadedSelected = selectableIds.isNotEmpty &&
+        selectableIds.every(_selectedMessageIds.contains);
 
     return ClipRect(
       child: BackdropFilter(
@@ -376,6 +384,8 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
                           ),
                           {'count': '$count'},
                         ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w500,
@@ -389,6 +399,24 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      TextButton(
+                        onPressed: selectableIds.isEmpty
+                            ? null
+                            : () => _toggleSelectAllLoadedMessages(selectableIds),
+                        child: Text(
+                          allLoadedSelected
+                              ? _localizedText(
+                                  zhCN: '取消全选',
+                                  zhTW: '取消全選',
+                                  en: 'Clear',
+                                )
+                              : _localizedText(
+                                  zhCN: '全选',
+                                  zhTW: '全選',
+                                  en: 'All',
+                                ),
+                        ),
+                      ),
                       // 转发
                       IconButton(
                         onPressed: canForwardSelected

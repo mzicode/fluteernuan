@@ -73,7 +73,7 @@ String formatUnreadBadgeCount(int count) {
 
 // 关键声明：chat list item 只负责将输入状态渲染为界面，并通过回调把交互结果交还页面或状态层。
 /// 左滑操作类型
-enum SwipeAction { pin, mute, read, delete }
+enum SwipeAction { pin, mute, read, delete, multiSelect, selectAll }
 
 class ChatListItem extends StatefulWidget {
   final ChatItem chat;
@@ -477,6 +477,40 @@ class _ChatListItemState extends State<ChatListItem>
                         zhTW: '靜音',
                         en: 'Mute',
                       ),
+              ),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: SwipeAction.multiSelect,
+          child: Row(
+            children: [
+              Icon(Icons.checklist_rounded, size: 20, color: AppColors.linkFor(context)),
+              const SizedBox(width: 12),
+              Text(
+                _chatListText(
+                  context,
+                  zhCN: '多选',
+                  zhTW: '多選',
+                  en: 'Select',
+                ),
+              ),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: SwipeAction.selectAll,
+          child: Row(
+            children: [
+              Icon(Icons.select_all_rounded, size: 20, color: AppColors.linkFor(context)),
+              const SizedBox(width: 12),
+              Text(
+                _chatListText(
+                  context,
+                  zhCN: '全选',
+                  zhTW: '全選',
+                  en: 'Select all',
+                ),
               ),
             ],
           ),

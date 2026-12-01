@@ -33,6 +33,7 @@ import 'profile_page.dart';
 import 'notification_settings_page.dart';
 import 'privacy_settings_page.dart';
 import 'more_settings_page.dart';
+import 'devices_page.dart';
 import '../../auth/pages/agreement_page.dart';
 import '../../home/pages/home_desktop_page.dart';
 import '../../contacts/providers/contact_provider.dart';
@@ -213,8 +214,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   Widget build(BuildContext context) {
     final ref = this.ref;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    // 暂时隐藏设备入口，同时停止加载设备数量。
     final l10n = AppLocalizations(ref.watch(languageProvider));
+    final deviceCount = ref.watch(deviceCountProvider);
     final currentUser = ref.watch(authServiceProvider).user;
     final configuredName =
         ref.watch(systemSettingsProvider).valueOrNull?.displayName.trim() ?? '';
@@ -379,7 +380,32 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         ref,
                       ),
                     ),
-                    // 暂时隐藏设备入口，功能代码保留。
+                    _SettingsTile(
+                      icon: Icons.devices_rounded,
+                      iconBgColor: const Color(0xFF5856D6),
+                      title: _settingsText(
+                        context,
+                        zhCN: '登录设备',
+                        zhTW: '登入裝置',
+                        en: 'Signed-in Devices',
+                      ),
+                      subtitle: deviceCount.maybeWhen(
+                        data: (count) => _settingsText(
+                          context,
+                          zhCN: '$count 台登录设备',
+                          zhTW: '$count 台登入裝置',
+                          en: '$count signed-in devices',
+                        ),
+                        orElse: () => null,
+                      ),
+                      isDark: isDark,
+                      onTap: () => _openPage(
+                        context,
+                        const DevicesPage(),
+                        ref,
+                        desktopPanelType: DesktopPanelType.settingsDevices,
+                      ),
+                    ),
                   ],
                 ),
 

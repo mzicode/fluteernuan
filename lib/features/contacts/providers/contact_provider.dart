@@ -618,9 +618,17 @@ class ContactListNotifier extends StateNotifier<List<ContactItem>> {
           ? (response.data['total'] as num).toInt()
           : null;
       if (batch.isEmpty || addedCount == 0) break;
-      if (total != null && allContacts.length >= total) break;
-      if (batch.length < pageSize) break;
+      // 服务端经常把 page_size 压到 100。请求 500 却只回来 100 时，
+      // 不能把这一页当成全部联系人，否则转发名单会停在 100 人。
+      final serverCappedPage = batch.length >= 100 && batch.length < pageSize;
+      if (total != null &&
+          allContacts.length >= total &&
+          !serverCappedPage) {
+        break;
+      }
+      if (!serverCappedPage && batch.length < pageSize) break;
       page++;
+      if (page > 50) break;
     }
 
     return _ContactFetchResult(contacts: allContacts, success: true);

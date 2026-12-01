@@ -155,6 +155,14 @@ void openDesktopUserProfile(
   );
 }
 
+/// 当前打开的就是这个会话时，关掉右侧聊天和资料，回到列表。
+void closeDesktopChatIfOpen(WidgetRef ref, String chatId) {
+  if (ref.read(selectedChatIdProvider) != chatId) return;
+  ref.read(selectedChatIdProvider.notifier).state = null;
+  ref.read(selectedChatInfoProvider.notifier).state = null;
+  ref.read(desktopProfileProvider.notifier).state = DesktopProfileInfo.none;
+}
+
 /// 关闭当前资料面板。有上一层时回到上一层，否则回到聊天。
 void closeDesktopProfile(WidgetRef ref) {
   final current = ref.read(desktopProfileProvider);

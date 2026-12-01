@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:customer/core/services/api/api_client.dart';
@@ -74,6 +75,39 @@ void main() {
     webSocket.dispose();
     api.dispose();
   });
+
+  test('contact paging continues when the server returns a capped page of 100',
+      () async {
+    final firstPage = List<Map<String, dynamic>>.generate(
+      100,
+      (index) => _contact(
+        id: index + 1,
+        uuid: 'user-$index',
+        username: 'user-$index',
+      ),
+    );
+    final api = _ContactApiClient(<List<Map<String, dynamic>>>[
+      firstPage,
+      <Map<String, dynamic>>[
+        _contact(id: 101, uuid: 'user-100', username: 'user-100'),
+      ],
+    ]);
+    final webSocket = WebSocketService();
+    final notifier = ContactListNotifier(api, webSocket, 'account-a');
+
+    await notifier.loadFromServer(force: true);
+
+    expect(api.getCalls, 2);
+    expect(notifier.state.length, 101);
+    expect(
+      notifier.state.map((item) => item.uuid),
+      contains('user-100'),
+    );
+
+    notifier.dispose();
+    webSocket.dispose();
+    api.dispose();
+  });
 }
 
 Map<String, dynamic> _contact({
@@ -102,7 +136,8 @@ class _ContactApiClient extends ApiClient {
     String path, {
     Map<String, dynamic>? queryParameters,
     T Function(dynamic)? fromJson,
-    dynamic cancelToken,
+    CancelToken? cancelToken,
+    ResponseType? responseType,
   }) async {
     expect(path, '/contact/list');
     final index = getCalls < pages.length ? getCalls : pages.length - 1;

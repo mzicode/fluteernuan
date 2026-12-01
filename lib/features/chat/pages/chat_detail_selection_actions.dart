@@ -456,10 +456,15 @@ extension _ChatDetailSelectionActions on _ChatDetailPageState {
     double messageFontSize,
     bool isDark,
   ) {
-    final isSelected = _selectedMessageIds.contains(message.id);
+    final selectableIds = (albumMessages.length > 1 ? albumMessages : [message])
+        .map((item) => item.id)
+        .where((id) => id.isNotEmpty)
+        .toList(growable: false);
+    final isSelected = selectableIds.isNotEmpty &&
+        selectableIds.every(_selectedMessageIds.contains);
 
     return GestureDetector(
-      onTap: () => _toggleMessageSelection(message.id),
+      onTap: () => _toggleSelectAllLoadedMessages(selectableIds),
       child: Container(
         color: isSelected
             ? AppColors.primaryWithOpacity(context, isDark ? 0.15 : 0.1)

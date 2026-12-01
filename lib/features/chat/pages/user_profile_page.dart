@@ -3102,9 +3102,9 @@ class _UserProfilePageState extends ConsumerState<UserProfilePage> {
         ),
         message: _userProfileText(
           context,
-          zhCN: '仅清空你自己的聊天记录，对方不受影响。此操作无法撤销。',
-          zhTW: '僅清空你自己的聊天記錄，對方不受影響。此操作無法復原。',
-          en: 'This only clears your own chat history. The other person is not affected. This cannot be undone.',
+          zhCN: '清空你自己的聊天记录，并把这个会话从列表删除。不会删除好友，对方不受影响。此操作无法撤销。',
+          zhTW: '清空你自己的聊天記錄，並把這個會話從列表刪除。不會刪除好友，對方不受影響。此操作無法復原。',
+          en: 'Clear your own chat history and remove the conversation from the list. The friend stays, and the other person is not affected. This cannot be undone.',
         ),
         actions: [
           _TGActionSheetItem(
@@ -3170,7 +3170,11 @@ class _UserProfilePageState extends ConsumerState<UserProfilePage> {
 
         final ok = await ref
             .read(chatListProvider.notifier)
-            .clearChatHistoryThoroughly(chatId.toString());
+            .clearChatHistoryThoroughly(
+              chatId.toString(),
+              removeConversation: true,
+            );
+        if (ok) closeDesktopChatIfOpen(ref, chatId.toString());
 
         if (!mounted) return;
 

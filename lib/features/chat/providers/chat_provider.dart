@@ -3636,10 +3636,11 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   /// 彻底清除聊天记录（自己侧）：
   /// - 调服务端 `/clear`（写入 cleared_at，阻止旧消息回流）；[skipApi] 用于已清过服务端的场景
   /// - 清内存窗口 / Isar / Web 缓存
-  /// - 会话仍保留在列表（不退群、不删好友、不 hide）
+  /// - [removeConversation] 为真时再从列表移除会话。不退群、不删好友。
   Future<bool> clearChatHistoryThoroughly(
     String chatId, {
     bool skipApi = false,
+    bool removeConversation = false,
   }) async {
     if (_isDisposed || chatId.trim().isEmpty) return false;
     final normalizedId = chatId.trim();
@@ -3702,6 +3703,9 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
 
     // 若会话页还在栈里，直接让消息 provider 重建为空态。
     _ref.invalidate(messageListProvider(normalizedId));
+    if (removeConversation) {
+      await deleteChat(normalizedId);
+    }
     return true;
   }
 
