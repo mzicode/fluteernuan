@@ -2101,7 +2101,6 @@ class _UserProfilePageState extends ConsumerState<UserProfilePage> {
             userId: userUuid,
             name: nextDisplayName,
           );
-      ref.read(chatListProvider.notifier).silentRefresh(bypassDebounce: true);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -3102,9 +3101,9 @@ class _UserProfilePageState extends ConsumerState<UserProfilePage> {
         ),
         message: _userProfileText(
           context,
-          zhCN: '清空你自己的聊天记录，并把这个会话从列表删除。不会删除好友，对方不受影响。此操作无法撤销。',
-          zhTW: '清空你自己的聊天記錄，並把這個會話從列表刪除。不會刪除好友，對方不受影響。此操作無法復原。',
-          en: 'Clear your own chat history and remove the conversation from the list. The friend stays, and the other person is not affected. This cannot be undone.',
+          zhCN: '清空你自己的聊天记录。会话仍留在列表原来的位置。不会删除好友，对方不受影响。此操作无法撤销。',
+          zhTW: '清空你自己的聊天記錄。會話仍留在列表原來的位置。不會刪除好友，對方不受影響。此操作無法復原。',
+          en: 'Clear your own chat history. The conversation stays in its current place. The friend stays, and the other person is not affected. This cannot be undone.',
         ),
         actions: [
           _TGActionSheetItem(
@@ -3170,11 +3169,7 @@ class _UserProfilePageState extends ConsumerState<UserProfilePage> {
 
         final ok = await ref
             .read(chatListProvider.notifier)
-            .clearChatHistoryThoroughly(
-              chatId.toString(),
-              removeConversation: true,
-            );
-        if (ok) closeDesktopChatIfOpen(ref, chatId.toString());
+            .clearChatHistoryThoroughly(chatId.toString());
 
         if (!mounted) return;
 

@@ -72,6 +72,10 @@ class _RedPacketDetailSheetState extends State<_RedPacketDetailSheet> {
           _isLoadingDetail = false;
           _detailError = null;
         });
+        WalletStatusCache.instance.cacheRedPacket(
+          response.data!.redPacket,
+          generation: WalletStatusCache.instance.generation,
+        );
       } else if (mounted) {
         setState(() {
           _isLoadingDetail = false;

@@ -37,6 +37,12 @@ class InviteFriendsPage extends ConsumerStatefulWidget {
 }
 
 class _InviteFriendsPageState extends ConsumerState<InviteFriendsPage> {
+  /// 复制邀请链接先不展示，邀请码、二维码和分享仍可用。
+  static const bool _showCopyInviteLink = false;
+
+  /// 邀请页二维码固定打开这个地址。
+  static const String _inviteQrLink = 'https://26537.net';
+
   ReferralProfile _profile = const ReferralProfile();
   bool _isLoading = true;
   bool _loadFailed = false;
@@ -130,7 +136,6 @@ class _InviteFriendsPageState extends ConsumerState<InviteFriendsPage> {
               displayName: displayName,
               avatar: user?.avatar,
               inviteCode: inviteCode,
-              inviteLink: inviteLink,
             ),
             const SizedBox(height: 16),
             _buildActions(context, inviteCode, inviteLink),
@@ -142,9 +147,9 @@ class _InviteFriendsPageState extends ConsumerState<InviteFriendsPage> {
             Text(
               _inviteText(
                 context,
-                zhCN: '好友扫码或打开邀请链接后，注册页面会自动填入您的邀请码。',
-                zhTW: '好友掃碼或開啟邀請連結後，註冊頁面會自動填入您的邀請碼。',
-                en: 'When friends scan the code or open the link, your invite code is filled in automatically on registration.',
+                zhCN: '邀请码显示在上方，注册时可以手动填写。',
+                zhTW: '邀請碼顯示在上方，註冊時可以手動填寫。',
+                en: 'The invite code is shown above and can be entered manually when registering.',
               ),
               textAlign: TextAlign.center,
               style: TextStyle(
@@ -164,7 +169,6 @@ class _InviteFriendsPageState extends ConsumerState<InviteFriendsPage> {
     required String displayName,
     required String? avatar,
     required String inviteCode,
-    required String inviteLink,
   }) {
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
@@ -260,14 +264,14 @@ class _InviteFriendsPageState extends ConsumerState<InviteFriendsPage> {
               ),
             ),
             const SizedBox(height: 16),
-            _buildQrArea(context, inviteLink),
+            _buildQrArea(context, _inviteQrLink),
             const SizedBox(height: 12),
             Text(
               _inviteText(
                 context,
-                zhCN: '扫一扫二维码，注册时自动填写邀请码',
-                zhTW: '掃描二維碼，註冊時自動填寫邀請碼',
-                en: 'Scan the QR code to fill in the invite code automatically',
+                zhCN: '扫一扫下载暖邻',
+                zhTW: '掃一掃下載暖鄰',
+                en: 'Scan to download Nuanlin',
               ),
               textAlign: TextAlign.center,
               style: const TextStyle(
@@ -378,39 +382,41 @@ class _InviteFriendsPageState extends ConsumerState<InviteFriendsPage> {
               ),
             ),
           ),
-          Divider(
-            height: 1,
-            indent: 56,
-            endIndent: 16,
-            color: AppColors.dividerFor(context),
-          ),
-          _ActionTile(
-            icon: Icons.link_rounded,
-            title: _inviteText(
-              context,
-              zhCN: '复制邀请链接',
-              zhTW: '複製邀請連結',
-              en: 'Copy Invite Link',
+          if (_showCopyInviteLink) ...[
+            Divider(
+              height: 1,
+              indent: 56,
+              endIndent: 16,
+              color: AppColors.dividerFor(context),
             ),
-            subtitle: inviteLink.isEmpty
-                ? _inviteText(
-                    context,
-                    zhCN: '邀请地址暂未配置',
-                    zhTW: '邀請地址尚未配置',
-                    en: 'Invite address not configured',
-                  )
-                : inviteLink,
-            onTap: () => _copyText(
-              context,
-              inviteLink,
-              _inviteText(
+            _ActionTile(
+              icon: Icons.link_rounded,
+              title: _inviteText(
                 context,
-                zhCN: '邀请链接已复制',
-                zhTW: '邀請連結已複製',
-                en: 'Invite link copied',
+                zhCN: '复制邀请链接',
+                zhTW: '複製邀請連結',
+                en: 'Copy Invite Link',
+              ),
+              subtitle: inviteLink.isEmpty
+                  ? _inviteText(
+                      context,
+                      zhCN: '邀请地址暂未配置',
+                      zhTW: '邀請地址尚未配置',
+                      en: 'Invite address not configured',
+                    )
+                  : inviteLink,
+              onTap: () => _copyText(
+                context,
+                inviteLink,
+                _inviteText(
+                  context,
+                  zhCN: '邀请链接已复制',
+                  zhTW: '邀請連結已複製',
+                  en: 'Invite link copied',
+                ),
               ),
             ),
-          ),
+          ],
           Divider(
             height: 1,
             indent: 56,
@@ -427,11 +433,11 @@ class _InviteFriendsPageState extends ConsumerState<InviteFriendsPage> {
             ),
             subtitle: _inviteText(
               context,
-              zhCN: '通过系统分享发送完整邀请链接',
-              zhTW: '透過系統分享傳送完整邀請連結',
-              en: 'Share the complete invitation link',
+              zhCN: '通过系统分享发送给好友',
+              zhTW: '透過系統分享傳送給好友',
+              en: 'Share with friends through the system share sheet',
             ),
-            onTap: () => _shareInviteLink(context, inviteLink),
+            onTap: () => _shareInviteLink(context, _inviteQrLink),
           ),
         ],
       ),

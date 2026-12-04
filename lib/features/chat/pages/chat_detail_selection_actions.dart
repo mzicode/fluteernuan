@@ -95,9 +95,6 @@ extension _ChatDetailSelectionActions on _ChatDetailPageState {
       );
       return;
     }
-    unawaited(
-      ref.read(chatListProvider.notifier).silentRefresh(bypassDebounce: true),
-    );
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final selectedTargetIds = <String>{};
     var searchQuery = '';

@@ -1606,9 +1606,9 @@ class _GroupProfilePageState extends ConsumerState<GroupProfilePage> {
         ),
         message: _groupProfileText(
           context,
-          zhCN: '清空你自己的聊天记录，并把这个会话从列表删除。不会退出群聊，其他成员不受影响。此操作无法撤销。',
-          zhTW: '清空你自己的聊天記錄，並把這個會話從列表刪除。不會退出群聊，其他成員不受影響。此操作無法復原。',
-          en: 'Clear your own chat history and remove the conversation from the list. You will not leave the group, and other members are not affected. This cannot be undone.',
+          zhCN: '清空你自己的聊天记录。会话仍留在列表原来的位置。不会退出群聊，其他成员不受影响。此操作无法撤销。',
+          zhTW: '清空你自己的聊天記錄。會話仍留在列表原來的位置。不會退出群聊，其他成員不受影響。此操作無法復原。',
+          en: 'Clear your own chat history. The conversation stays in its current place. You will not leave the group, and other members are not affected. This cannot be undone.',
         ),
         actions: [
           _TGActionSheetItem(
@@ -1633,11 +1633,7 @@ class _GroupProfilePageState extends ConsumerState<GroupProfilePage> {
     try {
       final ok = await ref
           .read(chatListProvider.notifier)
-          .clearChatHistoryThoroughly(
-            widget.groupId,
-            removeConversation: true,
-          );
-      if (ok) closeDesktopChatIfOpen(ref, widget.groupId);
+          .clearChatHistoryThoroughly(widget.groupId);
 
       if (!mounted) return;
 
@@ -2649,6 +2645,7 @@ class _JoinRequestsPage extends ConsumerStatefulWidget {
 class _JoinRequestsPageState extends ConsumerState<_JoinRequestsPage> {
   List<api.JoinRequest> _requests = [];
   bool _isLoading = true;
+  bool _isReviewing = false;
   String? _error;
 
   @override
@@ -2697,49 +2694,57 @@ class _JoinRequestsPageState extends ConsumerState<_JoinRequestsPage> {
   }
 
   Future<void> _reviewRequest(api.JoinRequest request, bool approve) async {
+    if (_isReviewing) return;
+    setState(() => _isReviewing = true);
     final chatService = ref.read(api.chatServiceProvider);
-    final response = await chatService.reviewJoinRequest(
-      widget.chatId,
-      request.id,
-      approve,
-    );
-
-    if (!mounted) return;
-
-    if (response.isSuccess) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            approve
-                ? _groupProfileText(
-                    context,
-                    zhCN: '已通过申请',
-                    zhTW: '已通過申請',
-                    en: 'Request approved',
-                  )
-                : _groupProfileText(
-                    context,
-                    zhCN: '已拒绝申请',
-                    zhTW: '已拒絕申請',
-                    en: 'Request rejected',
-                  ),
-          ),
-        ),
+    try {
+      final response = await chatService.reviewJoinRequest(
+        widget.chatId,
+        request.id,
+        approve,
       );
-      _loadRequests(); // 刷新列表
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            _groupServerMessage(
-              response.message,
-              zhCN: '操作失败',
-              zhTW: '操作失敗',
-              en: AppLocalizations.of(context).failed,
+
+      if (!mounted) return;
+
+      if (response.isSuccess) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              approve
+                  ? _groupProfileText(
+                      context,
+                      zhCN: '已通过申请',
+                      zhTW: '已通過申請',
+                      en: 'Request approved',
+                    )
+                  : _groupProfileText(
+                      context,
+                      zhCN: '已拒绝申请',
+                      zhTW: '已拒絕申請',
+                      en: 'Request rejected',
+                    ),
             ),
           ),
-        ),
-      );
+        );
+        ref.invalidate(chatDetailProvider(widget.chatId));
+        ref.invalidate(chatMembersProvider(widget.chatId));
+        await _loadRequests();
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _groupServerMessage(
+                response.message,
+                zhCN: '操作失败',
+                zhTW: '操作失敗',
+                en: AppLocalizations.of(context).failed,
+              ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isReviewing = false);
     }
   }
 
@@ -2888,7 +2893,9 @@ class _JoinRequestsPageState extends ConsumerState<_JoinRequestsPage> {
               children: [
                 // 拒绝按钮
                 IconButton(
-                  onPressed: () => _reviewRequest(request, false),
+                  onPressed: _isReviewing
+                      ? null
+                      : () => _reviewRequest(request, false),
                   icon: Icon(Icons.close, color: Colors.red),
                   style: IconButton.styleFrom(
                     backgroundColor: Colors.red.withOpacity(0.1),
@@ -2897,7 +2904,9 @@ class _JoinRequestsPageState extends ConsumerState<_JoinRequestsPage> {
                 const SizedBox(width: 8),
                 // 通过按钮
                 IconButton(
-                  onPressed: () => _reviewRequest(request, true),
+                  onPressed: _isReviewing
+                      ? null
+                      : () => _reviewRequest(request, true),
                   icon: Icon(Icons.check, color: Colors.green),
                   style: IconButton.styleFrom(
                     backgroundColor: Colors.green.withOpacity(0.1),

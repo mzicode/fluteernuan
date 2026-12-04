@@ -10,14 +10,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import '../../core/services/api/api_client.dart';
+import 'avatar_cache_key.dart';
 import '../../core/services/performance_trace_service.dart';
 import '../../core/theme/app_colors.dart';
 
 // 关键声明：avatar widget 只负责将输入状态渲染为界面，并通过回调把交互结果交还页面或状态层。
 class _AvatarPrefetchTask {
-  _AvatarPrefetchTask(this.url, this.completer);
+  _AvatarPrefetchTask(this.url, this.cacheKey, this.completer);
 
   final String url;
+  final String cacheKey;
   final Completer<void> completer;
 }
 
@@ -40,11 +42,13 @@ class AvatarCacheManager {
 
   static Future<void> prefetch(String url) async {
     final full = ApiConfig.getMediaUrl(url);
-    if (full.isEmpty || _queuedUrls.contains(full)) return;
+    if (full.isEmpty) return;
+    final cacheKey = stableAvatarCacheKey(full);
+    if (_queuedUrls.contains(cacheKey)) return;
 
     final completer = Completer<void>();
-    _queuedUrls.add(full);
-    _prefetchQueue.add(_AvatarPrefetchTask(full, completer));
+    _queuedUrls.add(cacheKey);
+    _prefetchQueue.add(_AvatarPrefetchTask(full, cacheKey, completer));
     _pumpPrefetchQueue();
     return completer.future;
   }
@@ -74,12 +78,12 @@ class AvatarCacheManager {
 
   static Future<void> _runPrefetchTask(_AvatarPrefetchTask task) async {
     try {
-      await instance.getSingleFile(task.url);
+      await instance.getSingleFile(task.url, key: task.cacheKey);
       task.completer.complete();
     } catch (_) {
       task.completer.complete();
     } finally {
-      _queuedUrls.remove(task.url);
+      _queuedUrls.remove(task.cacheKey);
       _activePrefetches--;
       _pumpPrefetchQueue();
     }
@@ -94,7 +98,7 @@ class AvatarCacheManager {
     if (fullUrl.isEmpty) return;
     await CachedNetworkImage.evictFromCache(
       fullUrl,
-      cacheKey: fullUrl,
+      cacheKey: stableAvatarCacheKey(fullUrl),
       cacheManager: instance,
     );
   }
@@ -193,7 +197,7 @@ class AvatarWidget extends StatelessWidget {
     return CachedNetworkImage(
       imageUrl: resolvedAvatar,
       cacheManager: kIsWeb ? null : AvatarCacheManager.instance,
-      cacheKey: cacheKey ?? resolvedAvatar,
+      cacheKey: cacheKey ?? stableAvatarCacheKey(resolvedAvatar),
       fadeInDuration: Duration.zero,
       fadeOutDuration: Duration.zero,
       placeholderFadeInDuration: Duration.zero,

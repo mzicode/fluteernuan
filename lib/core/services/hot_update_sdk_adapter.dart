@@ -80,12 +80,16 @@ class HotUpdateProgress {
   final double? progress;
   final String message;
 
+  /// 安装包已经落盘。弹窗可以提供手动打开系统安装器的按钮。
+  final bool manualInstallReady;
+
   const HotUpdateProgress({
     required this.phase,
     this.receivedBytes = 0,
     this.totalBytes = 0,
     this.progress,
     this.message = '',
+    this.manualInstallReady = false,
   });
 }
 
@@ -105,6 +109,7 @@ class HotUpdateSdkAdapter {
   final Dio _downloadClient;
   final shorebird.ShorebirdUpdater _shorebirdUpdater;
   final bool _platformSupportsShorebird;
+  _ReadyAndroidInstaller? _readyAndroidInstaller;
 
   HotUpdateSdkAdapter({
     Dio? downloadClient,
@@ -700,6 +705,26 @@ class HotUpdateSdkAdapter {
         );
       }
 
+      _readyAndroidInstaller = _ReadyAndroidInstaller(
+        localFilePath: file.path,
+        fileName: fileName,
+        patchUrl: uri.toString(),
+      );
+      _emitProgress(
+        onProgress,
+        HotUpdateProgress(
+          phase: HotUpdateProgressPhase.launchingInstaller,
+          progress: 1,
+          manualInstallReady: true,
+          message: _hotUpdateText(
+            zhCN: '下载完成。如果没有自动打开安装页，请点「去安装」。',
+            zhTW: '下載完成。如果沒有自動打開安裝頁，請點「去安裝」。',
+            en: 'Download complete. If the install page does not open, tap Install.',
+          ),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 32));
+
       // 下载+校验完成后必须直接拉起系统安装器，不走未知来源授权页。
       return _launchAndroidInstaller(
         localFilePath: file.path,
@@ -724,6 +749,23 @@ class HotUpdateSdkAdapter {
     }
   }
 
+  /// 下载完成后的手动入口。自动拉起安装器没有出现时，弹窗按钮走这里。
+  Future<HotUpdateApplyResult> launchReadyInstaller() async {
+    final ready = _readyAndroidInstaller;
+    if (ready == null) {
+      return const HotUpdateApplyResult(
+        success: false,
+        requiresRestart: false,
+        message: 'android_installer_not_ready',
+      );
+    }
+    return _launchAndroidInstaller(
+      localFilePath: ready.localFilePath,
+      fileName: ready.fileName,
+      patchUrl: ready.patchUrl,
+    );
+  }
+
   Future<HotUpdateApplyResult> _launchAndroidInstaller({
     required String localFilePath,
     required String fileName,
@@ -735,6 +777,7 @@ class HotUpdateSdkAdapter {
       HotUpdateProgress(
         phase: HotUpdateProgressPhase.launchingInstaller,
         progress: 1,
+        manualInstallReady: true,
         message: _hotUpdateText(
           zhCN: '下载完成，正在打开系统安装器...',
           zhTW: '下載完成，正在打開系統安裝器...',
@@ -1279,6 +1322,18 @@ final shorebirdCurrentPatchNumberProvider = FutureProvider<int?>((ref) async {
       .read(hotUpdateSdkAdapterProvider)
       .readCurrentShorebirdPatchNumber();
 });
+
+class _ReadyAndroidInstaller {
+  final String localFilePath;
+  final String fileName;
+  final String patchUrl;
+
+  const _ReadyAndroidInstaller({
+    required this.localFilePath,
+    required this.fileName,
+    required this.patchUrl,
+  });
+}
 
 /// 已通过格式校验的文件摘要，目前只接受 SHA-256。
 class _ParsedHash {

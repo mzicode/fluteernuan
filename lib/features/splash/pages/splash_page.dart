@@ -68,6 +68,10 @@ class _SplashPageState extends ConsumerState<SplashPage>
   String _hotUpdateApplyingMessage = '';
   String _hotUpdateProgressDetail = '';
   double? _hotUpdateProgressValue;
+  bool _hotUpdateManualInstallReady = false;
+  bool _keepHotUpdateInstallDialog = false;
+  bool _hotUpdateInstallCanDismiss = true;
+  bool _manualInstallLaunching = false;
 
   ValueNotifier<_HotUpdateProgressDialogState>? _hotUpdateProgressNotifier;
   bool _hotUpdateProgressDialogVisible = false;
@@ -538,6 +542,7 @@ class _SplashPageState extends ConsumerState<SplashPage>
         await _settleDialogTransition();
       }
 
+      _hotUpdateInstallCanDismiss = !patch.isMandatory;
       activePatch = patch;
       activeAppVersion = appVersion;
       activeBuildNumber = buildNumber;
@@ -646,7 +651,9 @@ class _SplashPageState extends ConsumerState<SplashPage>
         final failureStatus = _resolveHotUpdateFailureStatus(
           applyResult.message,
         );
-        await _closeHotUpdateProgressDialog();
+        if (!_keepHotUpdateInstallDialog) {
+          await _closeHotUpdateProgressDialog();
+        }
         await hotUpdateService.reportPatchResult(
           patch: patch,
           status: failureStatus,
@@ -658,7 +665,7 @@ class _SplashPageState extends ConsumerState<SplashPage>
         debugPrint(
           '[Splash] Hot update available but apply failed: ${applyResult.message}',
         );
-        if (patch.isMandatory) {
+        if (!_keepHotUpdateInstallDialog && patch.isMandatory) {
           _setMandatoryPatchGate(
             patch: patch,
             appVersion: appVersion,
@@ -669,7 +676,7 @@ class _SplashPageState extends ConsumerState<SplashPage>
               en: 'Required update installation failed. Please try again later.',
             ),
           );
-        } else {
+        } else if (!_keepHotUpdateInstallDialog) {
           await _showPatchApplyHintPromptV2(
             title: _text(
               zhCN: '热更新失败',
@@ -709,8 +716,11 @@ class _SplashPageState extends ConsumerState<SplashPage>
       debugPrint(
         '[Splash] Hot update applied: ${patch.patchVersion}, requiresRestart=${applyResult.requiresRestart}',
       );
+      final keepInstallDialog = _keepHotUpdateInstallDialog;
       _setHotUpdateApplyingState(false);
-      await _closeHotUpdateProgressDialog();
+      if (!keepInstallDialog) {
+        await _closeHotUpdateProgressDialog();
+      }
 
       if (patch.isMandatory && applyResult.requiresRestart) {
         _setMandatoryPatchGate(
@@ -721,7 +731,9 @@ class _SplashPageState extends ConsumerState<SplashPage>
               'The mandatory update package is ready. Restart the app or finish the system install flow to continue.',
         );
       }
-      if (!patch.isMandatory && applyResult.requiresRestart) {
+      if (!keepInstallDialog &&
+          !patch.isMandatory &&
+          applyResult.requiresRestart) {
         await _showPatchReadyPromptV2(patch);
       }
     } catch (e) {
@@ -745,8 +757,11 @@ class _SplashPageState extends ConsumerState<SplashPage>
         message: _friendlyPatchApplyMessageV2(e.toString()),
       );
     } finally {
+      final keepInstallDialog = _keepHotUpdateInstallDialog;
       _setHotUpdateApplyingState(false);
-      await _closeHotUpdateProgressDialog();
+      if (!keepInstallDialog) {
+        await _closeHotUpdateProgressDialog();
+      }
     }
   }
 
@@ -1331,6 +1346,7 @@ class _SplashPageState extends ConsumerState<SplashPage>
       if (!active) {
         _hotUpdateProgressValue = null;
         _hotUpdateProgressDetail = '';
+        _hotUpdateManualInstallReady = false;
       }
     });
   }
@@ -1354,12 +1370,17 @@ class _SplashPageState extends ConsumerState<SplashPage>
       message: message,
       detail: detail,
       progress: normalizedProgress,
+      manualInstallReady: progress.manualInstallReady,
     );
     setState(() {
       _hotUpdateApplying = true;
       _hotUpdateApplyingMessage = message;
       _hotUpdateProgressValue = normalizedProgress;
       _hotUpdateProgressDetail = detail;
+      _hotUpdateManualInstallReady = progress.manualInstallReady;
+      if (progress.manualInstallReady) {
+        _keepHotUpdateInstallDialog = true;
+      }
     });
   }
 
@@ -1418,6 +1439,7 @@ class _SplashPageState extends ConsumerState<SplashPage>
   Future<void> _showHotUpdateProgressDialog() async {
     if (!mounted) return;
 
+    _keepHotUpdateInstallDialog = false;
     await _closeHotUpdateProgressDialog();
     final notifier = ValueNotifier<_HotUpdateProgressDialogState>(
       _HotUpdateProgressDialogState(
@@ -1428,6 +1450,7 @@ class _SplashPageState extends ConsumerState<SplashPage>
         ),
         detail: '',
         progress: 0.05,
+        manualInstallReady: false,
       ),
     );
     _hotUpdateProgressNotifier?.dispose();
@@ -1508,6 +1531,27 @@ class _SplashPageState extends ConsumerState<SplashPage>
                             ),
                           ),
                         ],
+                        if (state.manualInstallReady) ...[
+                          const SizedBox(height: 16),
+                          SizedBox(
+                            width: double.infinity,
+                            child: _manualInstallButton(),
+                          ),
+                          if (_hotUpdateInstallCanDismiss)
+                            Align(
+                            alignment: Alignment.center,
+                            child: TextButton(
+                              onPressed: _dismissHotUpdateInstallDialog,
+                              child: Text(
+                                _text(
+                                  zhCN: '稍后',
+                                  zhTW: '稍後',
+                                  en: 'Later',
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   );
@@ -1522,6 +1566,54 @@ class _SplashPageState extends ConsumerState<SplashPage>
     );
 
     await Future<void>.delayed(const Duration(milliseconds: 80));
+  }
+
+  Widget _manualInstallButton() {
+    return FilledButton(
+      onPressed: _manualInstallLaunching ? null : _launchReadyInstaller,
+      child: Text(
+        _manualInstallLaunching
+            ? _text(
+                zhCN: '正在打开安装页...',
+                zhTW: '正在打開安裝頁...',
+                en: 'Opening installer...',
+              )
+            : _text(
+                zhCN: '去安装',
+                zhTW: '去安裝',
+                en: 'Install',
+              ),
+      ),
+    );
+  }
+
+  Future<void> _launchReadyInstaller() async {
+    if (_manualInstallLaunching) return;
+    setState(() => _manualInstallLaunching = true);
+    final result =
+        await ref.read(hotUpdateSdkAdapterProvider).launchReadyInstaller();
+    if (!mounted) return;
+    setState(() => _manualInstallLaunching = false);
+    if (result.success) return;
+    final message = result.message == 'android_installer_not_ready'
+        ? _text(
+            zhCN: '安装包还在准备，请稍后再点。',
+            zhTW: '安裝包還在準備，請稍後再點。',
+            en: 'The package is still being prepared. Try again in a moment.',
+          )
+        : _text(
+            zhCN: '没有打开安装页，请再点一次。',
+            zhTW: '沒有打開安裝頁，請再點一次。',
+            en: 'The install page did not open. Tap again.',
+          );
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> _dismissHotUpdateInstallDialog() async {
+    _keepHotUpdateInstallDialog = false;
+    await _closeHotUpdateProgressDialog();
   }
 
   Future<void> _closeHotUpdateProgressDialog() async {
@@ -1610,6 +1702,10 @@ class _SplashPageState extends ConsumerState<SplashPage>
                       color: isDark ? Colors.white54 : Colors.black54,
                     ),
                   ),
+                ],
+                if (_hotUpdateManualInstallReady) ...[
+                  const SizedBox(height: 14),
+                  _manualInstallButton(),
                 ],
               ],
             ),
@@ -1936,14 +2032,22 @@ class _SplashPageState extends ConsumerState<SplashPage>
         return;
       }
 
+      _hotUpdateInstallCanDismiss = !_forceUpdateRequired;
       final applyResult = await sdkAdapter.applyPatch(
         syntheticPatch,
         onProgress: _handleHotUpdateProgress,
         requirePatchHash: false,
       );
 
-      await _closeHotUpdateProgressDialog();
+      final keepInstallDialog = _keepHotUpdateInstallDialog;
       _setHotUpdateApplyingState(false);
+      if (!keepInstallDialog) {
+        await _closeHotUpdateProgressDialog();
+      }
+
+      if (keepInstallDialog) {
+        return;
+      }
 
       if (!applyResult.success) {
         await _showPatchApplyHintPromptV2(
@@ -2290,6 +2394,13 @@ class _SplashPageState extends ConsumerState<SplashPage>
                     ),
                   ),
                 ],
+                if (_hotUpdateManualInstallReady) ...[
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: _manualInstallButton(),
+                  ),
+                ],
                 const SizedBox(height: 28),
                 SizedBox(
                   width: double.infinity,
@@ -2543,10 +2654,12 @@ class _HotUpdateProgressDialogState {
   final String message;
   final String detail;
   final double? progress;
+  final bool manualInstallReady;
 
   const _HotUpdateProgressDialogState({
     required this.message,
     required this.detail,
     required this.progress,
+    this.manualInstallReady = false,
   });
 }

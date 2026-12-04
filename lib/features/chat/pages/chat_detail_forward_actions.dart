@@ -45,9 +45,7 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
     var searchQuery = '';
     var isSubmitting = false;
 
-    unawaited(
-      ref.read(contactListProvider.notifier).loadFromServer(force: true),
-    );
+    unawaited(ref.read(contactListProvider.notifier).loadFromServer());
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -327,9 +325,6 @@ extension _ChatDetailForwardActions on _ChatDetailPageState {
     var searchQuery = '';
     var isSubmitting = false;
 
-    unawaited(
-      ref.read(chatListProvider.notifier).silentRefresh(bypassDebounce: true),
-    );
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,

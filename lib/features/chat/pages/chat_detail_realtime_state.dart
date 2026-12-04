@@ -458,7 +458,6 @@ extension _ChatDetailRealtimeState on _ChatDetailPageState {
       WSMessageType.reconnected,
       (_) {
         ref.invalidate(chatDetailProvider(widget.chatId));
-        ref.invalidate(chatMembersProvider(widget.chatId));
         _loadPinnedMessage();
         _loadLatestAnnouncement();
         if (widget.chatType == ChatType.group) {

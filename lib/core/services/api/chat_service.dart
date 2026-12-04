@@ -1855,7 +1855,11 @@ class ChatService {
         data: null,
       );
     }
-    return _api.post('/chat/$chatId/members', data: {'user_ids': ids});
+    return _api.post(
+      '/chat/$chatId/members',
+      data: {'user_ids': ids},
+      retryNetworkErrors: false,
+    );
   }
 
   /// 移除成员
@@ -1959,6 +1963,7 @@ class ChatService {
     return _api.post(
       '/chat/$chatId/join-requests/$requestId/review',
       data: {'approve': approve},
+      retryNetworkErrors: false,
     );
   }
 

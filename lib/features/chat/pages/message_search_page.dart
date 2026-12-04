@@ -34,9 +34,9 @@ class MessageSearchPage extends ConsumerStatefulWidget {
 class _MessageSearchPageState extends ConsumerState<MessageSearchPage> {
   final _searchController = TextEditingController();
   List<api.SearchMessageItem> _results = [];
-  List<api.ChatMember> _members = [];
   String? _resolvedChatId;
   String? _senderId;
+  String? _senderName;
   int? _messageType;
   DateTimeRange? _dateRange;
   bool _isSearching = false;
@@ -90,16 +90,6 @@ class _MessageSearchPageState extends ConsumerState<MessageSearchPage> {
     }
     if (!mounted || chatId == null || chatId.isEmpty) return;
     setState(() => _resolvedChatId = chatId);
-    await _loadMembers(chatId);
-  }
-
-  Future<void> _loadMembers(String chatId) async {
-    try {
-      final response =
-          await ref.read(api.chatServiceProvider).getMembers(chatId);
-      if (!mounted) return;
-      setState(() => _members = response.data ?? []);
-    } catch (_) {}
   }
 
   Future<void> _search(String rawQuery) async {
@@ -155,9 +145,8 @@ class _MessageSearchPageState extends ConsumerState<MessageSearchPage> {
     if (_senderId == null) {
       return _text(zhCN: '联系人', zhTW: '聯絡人', en: 'Sender');
     }
-    for (final member in _members) {
-      if (member.userId == _senderId) return member.displayName;
-    }
+    final name = _senderName?.trim() ?? '';
+    if (name.isNotEmpty) return name;
     return _text(zhCN: '联系人', zhTW: '聯絡人', en: 'Sender');
   }
 
@@ -187,40 +176,27 @@ class _MessageSearchPageState extends ConsumerState<MessageSearchPage> {
   }
 
   Future<void> _selectSender() async {
-    final selected = await showModalBottomSheet<String>(
+    final chatId = _resolvedChatId;
+    if (chatId == null || chatId.isEmpty) return;
+    final selected = await showModalBottomSheet<_SenderPick>(
       context: context,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.people_outline),
-              title: Text(_text(
-                zhCN: '全部联系人',
-                zhTW: '全部聯絡人',
-                en: 'All senders',
-              )),
-              trailing: _senderId == null ? const Icon(Icons.check) : null,
-              onTap: () => Navigator.pop(context, '__all__'),
-            ),
-            for (final member in _members)
-              ListTile(
-                leading: AvatarWidget(
-                  avatar: member.avatar,
-                  name: member.displayName,
-                  size: 36,
-                ),
-                title: Text(member.displayName),
-                trailing:
-                    _senderId == member.userId ? const Icon(Icons.check) : null,
-                onTap: () => Navigator.pop(context, member.userId),
-              ),
-          ],
+      isScrollControlled: true,
+      builder: (context) => _SenderFilterSheet(
+        chatId: chatId,
+        selectedId: _senderId,
+        allSendersLabel: _text(
+          zhCN: '全部联系人',
+          zhTW: '全部聯絡人',
+          en: 'All senders',
         ),
+        searchHint: _text(zhCN: '搜索成员', zhTW: '搜尋成員', en: 'Search members'),
       ),
     );
     if (!mounted || selected == null) return;
-    setState(() => _senderId = selected == '__all__' ? null : selected);
+    setState(() {
+      _senderId = selected.userId;
+      _senderName = selected.name;
+    });
     await _search(_searchController.text);
   }
 
@@ -269,6 +245,7 @@ class _MessageSearchPageState extends ConsumerState<MessageSearchPage> {
   Future<void> _clearFilters() async {
     setState(() {
       _senderId = null;
+      _senderName = null;
       _messageType = null;
       _dateRange = null;
     });
@@ -482,6 +459,143 @@ class _MessageSearchPageState extends ConsumerState<MessageSearchPage> {
                       ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SenderPick {
+  const _SenderPick({this.userId, this.name});
+
+  final String? userId;
+  final String? name;
+}
+
+class _SenderFilterSheet extends ConsumerStatefulWidget {
+  const _SenderFilterSheet({
+    required this.chatId,
+    required this.selectedId,
+    required this.allSendersLabel,
+    required this.searchHint,
+  });
+
+  final String chatId;
+  final String? selectedId;
+  final String allSendersLabel;
+  final String searchHint;
+
+  @override
+  ConsumerState<_SenderFilterSheet> createState() => _SenderFilterSheetState();
+}
+
+class _SenderFilterSheetState extends ConsumerState<_SenderFilterSheet> {
+  final TextEditingController _controller = TextEditingController();
+  List<api.ChatMember> _members = const [];
+  bool _loading = true;
+  int _request = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _load('');
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load(String keyword) async {
+    final request = ++_request;
+    final query = keyword.trim();
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    if (!mounted || request != _request) return;
+    setState(() => _loading = true);
+    try {
+      final service = ref.read(api.chatServiceProvider);
+      final response = query.isEmpty
+          ? await service.getMembers(widget.chatId, page: 1, pageSize: 50)
+          : await service.searchMembers(
+              widget.chatId,
+              query,
+              page: 1,
+              pageSize: 50,
+            );
+      if (!mounted || request != _request) return;
+      setState(() {
+        _members = response.isSuccess ? (response.data ?? const []) : const [];
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted || request != _request) return;
+      setState(() {
+        _members = const [];
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottom = MediaQuery.viewInsetsOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottom),
+      child: SafeArea(
+        child: SizedBox(
+          height: 480,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                child: TextField(
+                  controller: _controller,
+                  decoration: InputDecoration(
+                    hintText: widget.searchHint,
+                    prefixIcon: const Icon(Icons.search),
+                  ),
+                  onChanged: _load,
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.people_outline),
+                title: Text(widget.allSendersLabel),
+                trailing: widget.selectedId == null
+                    ? const Icon(Icons.check)
+                    : null,
+                onTap: () => Navigator.pop(context, const _SenderPick()),
+              ),
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : ListView.builder(
+                        itemCount: _members.length,
+                        itemBuilder: (context, index) {
+                          final member = _members[index];
+                          return ListTile(
+                            leading: AvatarWidget(
+                              avatar: member.avatar,
+                              name: member.displayName,
+                              size: 36,
+                            ),
+                            title: Text(member.displayName),
+                            trailing: widget.selectedId == member.userId
+                                ? const Icon(Icons.check)
+                                : null,
+                            onTap: () => Navigator.pop(
+                              context,
+                              _SenderPick(
+                                userId: member.userId,
+                                name: member.displayName,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -13,11 +13,6 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
       ref.watch(contactListProvider),
     );
     final chatDetail = ref.watch(chatDetailProvider(widget.chatId)).valueOrNull;
-    final members = ref.watch(chatMembersProvider(widget.chatId)).valueOrNull ??
-        const <api.ChatMember>[];
-    final memberById = <String, api.ChatMember>{
-      for (final member in members) member.userId: member,
-    };
     final officialUsers = ref.watch(officialUsersProvider).valueOrNull ?? {};
     final canOpenMemberProfile =
         widget.chatType != ChatType.group || (chatDetail?.myRole ?? 0) >= 2;
@@ -62,8 +57,7 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
             entry.message,
             contactDisplayNames,
           );
-          final senderMember = memberById[message.senderId];
-          final senderRole = senderMember?.role ?? message.senderRole;
+          final senderRole = message.senderRole;
           final senderOfficial = message.senderOfficial ||
               containsOfficialIdentifier(
                 officialUsers,

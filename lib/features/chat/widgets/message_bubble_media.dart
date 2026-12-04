@@ -101,7 +101,10 @@ class _RetryableChatNetworkImageState
       if (!mounted) return;
       await ref
           .read(messageListProvider(widget.chatId).notifier)
-          .refreshPrivateMediaAccess(forceRefresh: true);
+          .refreshPrivateMediaAccess(
+            forceRefresh: true,
+            mediaIds: <String>[widget.mediaId ?? ''],
+          );
     } catch (error) {
       debugPrint('[MessageImage] retry refresh failed: $error');
     } finally {
@@ -206,8 +209,8 @@ class _RetryableChatNetworkImageState
       memCacheHeight: maxHeight,
       maxWidthDiskCache: widget.maxWidthDiskCache,
       maxHeightDiskCache: widget.maxHeightDiskCache,
-      fadeInDuration: const Duration(milliseconds: 150),
-      fadeOutDuration: const Duration(milliseconds: 150),
+      fadeInDuration: Duration.zero,
+      fadeOutDuration: Duration.zero,
       placeholder: (context, url) => _placeholder(),
       errorWidget: (context, url, error) {
         debugPrint('[MessageImage] cached image failed: $url error=$error');

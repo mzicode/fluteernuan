@@ -204,9 +204,16 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
         await _evictThumbnail(_latestMessage());
         if (!mounted) return;
       }
+      final latest = _latestMessage();
       await ProviderScope.containerOf(context, listen: false)
           .read(messageListProvider(chatId).notifier)
-          .refreshPrivateMediaAccess(forceRefresh: true);
+          .refreshPrivateMediaAccess(
+            forceRefresh: true,
+            mediaIds: <String>[
+              latest.mediaId ?? '',
+              latest.thumbnailMediaId ?? '',
+            ],
+          );
       if (!mounted) return;
       setState(() => _thumbnailGeneration++);
     } catch (error) {
@@ -457,8 +464,8 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
           // 磁盘缓存限制
           maxWidthDiskCache: 800,
           maxHeightDiskCache: 800,
-          fadeInDuration: const Duration(milliseconds: 200),
-          fadeOutDuration: const Duration(milliseconds: 200),
+          fadeInDuration: Duration.zero,
+          fadeOutDuration: Duration.zero,
           placeholder: (_, __) => _buildPlaceholder(),
           errorWidget: (_, __, ___) {
             if (!_thumbnailAccessRetried &&

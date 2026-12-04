@@ -598,7 +598,7 @@ class _ChatPageState extends ConsumerState<ChatPage>
           },
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
-            cacheExtent: 900,
+            cacheExtent: 360,
             slivers: [
               // 顶部标题栏
               SliverAppBar(
@@ -613,9 +613,12 @@ class _ChatPageState extends ConsumerState<ChatPage>
                 flexibleSpace: Container(
                   color: isDark ? AppColors.darkBackground : Colors.white,
                 ),
-                leadingWidth: widget.isDesktopSidebar ? 16 : 92,
-                leading: widget.isDesktopSidebar
-                    ? const SizedBox(width: 16) // 桌面端不显示编辑按钮
+                leadingWidth: widget.isDesktopSidebar
+                    ? (isEditing ? 92 : 16)
+                    : 92,
+                // 桌面侧栏平时不显示编辑入口；一旦进入多选，必须露出「取消」才能退出。
+                leading: widget.isDesktopSidebar && !isEditing
+                    ? const SizedBox(width: 16)
                     : Padding(
                         padding: const EdgeInsets.only(left: 16),
                         child: Center(
@@ -624,9 +627,7 @@ class _ChatPageState extends ConsumerState<ChatPage>
                             onTap: () {
                               GlobalHaptics.selection();
                               if (isEditing) {
-                                ref.read(chatEditModeProvider.notifier).state =
-                                    false;
-                                setState(() => _selectedChatIds.clear());
+                                _exitChatListSelectionMode();
                               } else {
                                 ref.read(chatEditModeProvider.notifier).state =
                                     true;
@@ -637,9 +638,9 @@ class _ChatPageState extends ConsumerState<ChatPage>
                               isEditing
                                   ? _chatPageText(
                                       context,
-                                      zhCN: '完成',
-                                      zhTW: '完成',
-                                      en: 'Done',
+                                      zhCN: '取消',
+                                      zhTW: '取消',
+                                      en: 'Cancel',
                                     )
                                   : _chatPageText(
                                       context,
@@ -1615,6 +1616,11 @@ class _ChatPageState extends ConsumerState<ChatPage>
     return '${time.month}/${time.day}';
   }
 
+  void _exitChatListSelectionMode() {
+    ref.read(chatEditModeProvider.notifier).state = false;
+    setState(() => _selectedChatIds.clear());
+  }
+
   /// 编辑模式底部操作栏（毛玻璃按钮）
   Widget _buildEditBottomBar(bool isDark, AppLocalizations l10n) {
     final hasSelection = _selectedChatIds.isNotEmpty;
@@ -1634,6 +1640,41 @@ class _ChatPageState extends ConsumerState<ChatPage>
       ),
       child: Row(
         children: [
+          Expanded(
+            child: GestureDetector(
+              onTap: _exitChatListSelectionMode,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? Colors.white.withOpacity(0.12)
+                          : Colors.white.withOpacity(0.9),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      _chatPageText(
+                        context,
+                        zhCN: '取消',
+                        zhTW: '取消',
+                        en: 'Cancel',
+                      ),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.primaryFor(context),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
           // 标记已读
           Expanded(
             child: GestureDetector(
@@ -1929,12 +1970,8 @@ class _ChatPageState extends ConsumerState<ChatPage>
 
     var failed = 0;
     for (final chatId in ids) {
-      // 彻底清除记录，再从列表移除会话。不退群、不删好友。
-      final ok = await notifier.clearChatHistoryThoroughly(
-        chatId,
-        removeConversation: true,
-      );
-      if (ok) closeDesktopChatIfOpen(ref, chatId);
+      // 只清空记录。会话留在列表原位置，不退群、不删好友。
+      final ok = await notifier.clearChatHistoryThoroughly(chatId);
       if (!ok) failed++;
     }
     if (!mounted) return;
@@ -2121,26 +2158,26 @@ class _ChatPageState extends ConsumerState<ChatPage>
       case ChatItemType.group:
         return _chatPageText(
           context,
-          zhCN: '将清除「$name」的聊天记录，并把这个会话从列表删除。\n\n不会退出群聊，其他成员不受影响。',
-          zhTW: '將清除「$name」的聊天記錄，並把這個會話從列表刪除。\n\n不會退出群聊，其他成員不受影響。',
+          zhCN: '将清除「$name」的聊天记录。\n\n会话仍留在列表原来的位置。不会退出群聊，其他成员不受影响。',
+          zhTW: '將清除「$name」的聊天記錄。\n\n會話仍留在列表原來的位置。不會退出群聊，其他成員不受影響。',
           en:
-              'Clear the chat history of "$name" and remove the conversation from the list.\n\nYou will not leave the group, and other members are not affected.',
+              'Clear the chat history of "$name".\n\nThe conversation stays in its current place. You will not leave the group, and other members are not affected.',
         );
       case ChatItemType.channel:
         return _chatPageText(
           context,
-          zhCN: '将清除「$name」的聊天记录，并把这个会话从列表删除。\n\n不会取消订阅，其他订阅者不受影响。',
-          zhTW: '將清除「$name」的聊天記錄，並把這個會話從列表刪除。\n\n不會取消訂閱，其他訂閱者不受影響。',
+          zhCN: '将清除「$name」的聊天记录。\n\n会话仍留在列表原来的位置。不会取消订阅，其他订阅者不受影响。',
+          zhTW: '將清除「$name」的聊天記錄。\n\n會話仍留在列表原來的位置。不會取消訂閱，其他訂閱者不受影響。',
           en:
-              'Clear the chat history of "$name" and remove the conversation from the list.\n\nYou will not unsubscribe, and other subscribers are not affected.',
+              'Clear the chat history of "$name".\n\nThe conversation stays in its current place. You will not unsubscribe, and other subscribers are not affected.',
         );
       case ChatItemType.private:
         return _chatPageText(
           context,
-          zhCN: '将清除与「$name」的聊天记录，并把这个会话从列表删除。\n\n不会删除好友，对方不受影响。',
-          zhTW: '將清除與「$name」的聊天記錄，並把這個會話從列表刪除。\n\n不會刪除好友，對方不受影響。',
+          zhCN: '将清除与「$name」的聊天记录。\n\n会话仍留在列表原来的位置。不会删除好友，对方不受影响。',
+          zhTW: '將清除與「$name」的聊天記錄。\n\n會話仍留在列表原來的位置。不會刪除好友，對方不受影響。',
           en:
-              'Clear the chat history with "$name" and remove the conversation from the list.\n\nThe friend will not be removed, and the other person is not affected.',
+              'Clear the chat history with "$name".\n\nThe conversation stays in its current place. The friend will not be removed, and the other person is not affected.',
         );
     }
   }
@@ -2196,11 +2233,7 @@ class _ChatPageState extends ConsumerState<ChatPage>
               Navigator.pop(context);
               final ok = await ref
                   .read(chatListProvider.notifier)
-                  .clearChatHistoryThoroughly(
-                    chat.id,
-                    removeConversation: true,
-                  );
-              if (ok) closeDesktopChatIfOpen(ref, chat.id);
+                  .clearChatHistoryThoroughly(chat.id);
               if (!mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
@@ -2350,24 +2383,24 @@ class _ChatPageState extends ConsumerState<ChatPage>
                     subtitle: chat.type == ChatItemType.group
                         ? _chatPageText(
                             context,
-                            zhCN: '清除记录并从列表删除，不会退出群聊',
-                            zhTW: '清除記錄並從列表刪除，不會退出群聊',
-                            en: 'Clear history and remove the chat. You will not leave the group',
+                            zhCN: '只清空记录，会话留在原处，不会退出群聊',
+                            zhTW: '只清空記錄，會話留在原處，不會退出群聊',
+                            en: 'Clear history only. The chat stays, and you will not leave the group',
                           )
                         : chat.type == ChatItemType.private
                             ? _chatPageText(
                                 context,
-                                zhCN: '清除记录并从列表删除，不会删除好友',
-                                zhTW: '清除記錄並從列表刪除，不會刪除好友',
+                                zhCN: '只清空记录，会话留在原处，不会删除好友',
+                                zhTW: '只清空記錄，會話留在原處，不會刪除好友',
                                 en:
-                                    'Clear history and remove the chat. The friend will not be removed',
+                                    'Clear history only. The chat stays, and the friend will not be removed',
                               )
                             : _chatPageText(
                                 context,
-                                zhCN: '清除记录并从列表删除，不会取消订阅',
-                                zhTW: '清除記錄並從列表刪除，不會取消訂閱',
+                                zhCN: '只清空记录，会话留在原处，不会取消订阅',
+                                zhTW: '只清空記錄，會話留在原處，不會取消訂閱',
                                 en:
-                                    'Clear history and remove the chat. You will not unsubscribe',
+                                    'Clear history only. The chat stays, and you will not unsubscribe',
                               ),
                     isDark: isDark,
                     isDestructive: true,

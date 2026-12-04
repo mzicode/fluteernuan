@@ -150,7 +150,14 @@ extension _ChatDetailInputMentions on _ChatDetailPageState {
 
   Widget _buildMentionPicker(bool isDark) {
     final query = _mentionQuery ?? '';
-    final membersAsync = ref.watch(chatMembersProvider(widget.chatId));
+    final normalizedQuery = query.trim();
+    final membersAsync = normalizedQuery.isEmpty
+        ? ref.watch(chatMemberPreviewProvider(widget.chatId))
+        : ref.watch(
+            chatMemberSearchProvider(
+              (chatId: widget.chatId, keyword: normalizedQuery),
+            ),
+          );
 
     return membersAsync.when(
       data: (members) {
@@ -164,13 +171,14 @@ extension _ChatDetailInputMentions on _ChatDetailPageState {
                 '全体成员'.contains(normalizedQuery) ||
                 '全體成員'.contains(normalizedQuery) ||
                 'all'.contains(normalizedQuery));
+        final needle = query.trim().toLowerCase();
         final filtered = members
+            .where((m) => m.userId != currentUserId)
             .where((m) {
-              if (m.userId == currentUserId) return false; // 排除自己
-              if (query.isEmpty) return true;
-              final q = query.toLowerCase();
-              return m.displayName.toLowerCase().contains(q) ||
-                  m.username.toLowerCase().contains(q);
+              if (needle.isEmpty) return true;
+              final name = m.displayName.toLowerCase();
+              final username = m.username.toLowerCase();
+              return name.contains(needle) || username.contains(needle);
             })
             .take(8)
             .toList();

@@ -41,6 +41,7 @@ import '../widgets/message_bubble.dart' show WalletBubbleRefreshNotifier;
 import '../utils/call_preview_formatter.dart';
 import '../utils/system_message_text.dart';
 import '../utils/message_content_preview.dart';
+import '../utils/wallet_refresh_target.dart';
 import '../services/emoji_store_service.dart';
 import 'chat_provider.dart' show chatListProvider;
 
@@ -329,6 +330,13 @@ String _messageServerMessage(
     fallbackZhTW: fallbackZhTW,
     fallbackEn: fallbackEn,
   );
+}
+
+bool _mentionsRedPacket(String text) {
+  final lower = text.toLowerCase();
+  return text.contains('红包') ||
+      text.contains('紅包') ||
+      lower.contains('red packet');
 }
 
 bool _isWalletStatusChangeText(String text) {
@@ -2155,6 +2163,8 @@ final messageListProvider = StateNotifierProvider.family
             readThroughSeq: readThroughSeq,
           );
     },
+    markMessageWindowFresh: () =>
+        ref.read(chatListProvider.notifier).markMessageWindowFresh(chatId),
   );
 });
 
@@ -2172,6 +2182,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
   /// 第一个参数是回执之后仍未读的来信条数，第二个参数是这条回执覆盖到的序号。
   final void Function(int remainingUnread, int readThroughSeq)?
       _onReadReceiptFlushed;
+  final void Function()? _markMessageWindowFresh;
   late final S3DirectUploadService _s3DirectUpload =
       S3DirectUploadService(_apiClient);
   final String _currentUserId;
@@ -2239,8 +2250,10 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     this._currentUserId, {
     void Function(String message)? onSendFailure,
     void Function(int remainingUnread, int readThroughSeq)? onReadReceiptFlushed,
+    void Function()? markMessageWindowFresh,
   })  : _onSendFailure = onSendFailure,
         _onReadReceiptFlushed = onReadReceiptFlushed,
+        _markMessageWindowFresh = markMessageWindowFresh,
         super(const []) {
     _persistenceBatcher = MessagePersistenceBatcher(_persistMessagesNow);
     _hasLoadedInitial = state.isNotEmpty;
@@ -2285,10 +2298,27 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
   ///
   /// 已有换签在进行时，这次调用会等到包含本次请求的那一轮结束，
   /// 避免气泡读到还没写回的空地址。
+  /// 传入 [mediaIds] 时只换这几张，并把同一小段时间里的新图合成一次请求。
+  Future<void>? _scopedMediaRefresh;
+  final Set<String> _scopedMediaIds = <String>{};
+  bool _scopedMediaForce = false;
+
   Future<void> refreshPrivateMediaAccess({
     bool forceRefresh = true,
+    Iterable<String>? mediaIds,
   }) async {
     if (!mounted) return;
+    if (mediaIds != null) {
+      for (final raw in mediaIds) {
+        final id = raw.trim();
+        if (id.isNotEmpty) _scopedMediaIds.add(id);
+      }
+      if (_scopedMediaIds.isEmpty) return;
+      _scopedMediaForce |= forceRefresh;
+      _scopedMediaRefresh ??= _drainScopedMediaRefresh();
+      await _scopedMediaRefresh;
+      return;
+    }
     _privateMediaRefreshDebounce?.cancel();
     final epoch = _privateMediaRefreshEpoch;
     if (_isRefreshingPrivateMedia) {
@@ -2305,8 +2335,27 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     }
   }
 
+  Future<void> _drainScopedMediaRefresh() async {
+    try {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      while (mounted && _scopedMediaIds.isNotEmpty) {
+        final ids = _scopedMediaIds.toList(growable: false);
+        final force = _scopedMediaForce;
+        _scopedMediaIds.clear();
+        _scopedMediaForce = false;
+        await _refreshPrivateMediaAccess(
+          forceRefresh: force,
+          onlyMediaIds: ids,
+        );
+      }
+    } finally {
+      _scopedMediaRefresh = null;
+    }
+  }
+
   Future<void> _refreshPrivateMediaAccess({
     bool forceRefresh = false,
+    List<String>? onlyMediaIds,
   }) async {
     if (!mounted) {
       _privateMediaRefreshEpoch++;
@@ -2318,12 +2367,19 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
       return;
     }
     final mediaIDs = <String>{};
-    for (final message in state) {
-      if (message.isDeleted) continue;
-      final mediaID = message.mediaId?.trim() ?? '';
-      final thumbnailMediaID = message.thumbnailMediaId?.trim() ?? '';
-      if (mediaID.isNotEmpty) mediaIDs.add(mediaID);
-      if (thumbnailMediaID.isNotEmpty) mediaIDs.add(thumbnailMediaID);
+    if (onlyMediaIds != null) {
+      for (final raw in onlyMediaIds) {
+        final id = raw.trim();
+        if (id.isNotEmpty) mediaIDs.add(id);
+      }
+    } else {
+      for (final message in state) {
+        if (message.isDeleted) continue;
+        final mediaID = message.mediaId?.trim() ?? '';
+        final thumbnailMediaID = message.thumbnailMediaId?.trim() ?? '';
+        if (mediaID.isNotEmpty) mediaIDs.add(mediaID);
+        if (thumbnailMediaID.isNotEmpty) mediaIDs.add(thumbnailMediaID);
+      }
     }
     if (mediaIDs.isEmpty) {
       _privateMediaRefreshEpoch++;
@@ -3399,13 +3455,16 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
               }
             }()
           : null;
-      if (systemType == 'red_packet_claimed' ||
-          systemType == 'transfer_accepted' ||
-          _isWalletStatusChangeText(displayText)) {
-        debugPrint(
-          '[Message] Wallet status change detected, refreshing bubbles',
-        );
-        WalletBubbleRefreshNotifier.instance.refresh();
+      final transferId = transferIdFromSystemPayload(text);
+      final statusChanged = _isWalletStatusChangeText(displayText);
+      final transferEvent = systemType == 'transfer_accepted' ||
+          (statusChanged &&
+              transferId != null &&
+              !_mentionsRedPacket(displayText));
+      // 红包领取会推给群里每一个正在看的人。详情里带着整份领取名单，
+      // 这里不再跟着请求。气泡用消息里已有的状态，点开才拉详情。
+      if (transferEvent && transferId != null) {
+        WalletBubbleRefreshNotifier.instance.refreshTransfer(transferId);
       }
     } catch (e) {
       debugPrint('[Message] _checkAndRefreshWalletBubbles error: $e');
@@ -3502,26 +3561,27 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
       await _deltaSyncAfterReconnect();
       if (!mounted) return;
 
-      await _reconcileRecentMessages();
+      final reconciled = await _reconcileRecentMessages();
       if (!mounted) return;
 
       await _backfillInitialHistoryWindow();
+      if (reconciled) _markMessageWindowFresh?.call();
     } finally {
       _markOpenChatThroughLatestIfActive();
     }
   }
 
-  Future<void> _reconcileRecentMessages() async {
-    if (!mounted || _isReconcilingRecent) return;
+  Future<bool> _reconcileRecentMessages() async {
+    if (!mounted || _isReconcilingRecent) return false;
     _isReconcilingRecent = true;
 
     try {
       final deletedFuture = _getDeletedMessageIds();
       final response = await _chatService.getMessages(chatId, limit: 30);
-      if (!mounted) return;
+      if (!mounted) return false;
 
       final deletedIds = await deletedFuture;
-      if (!response.isSuccess || response.data == null) return;
+      if (!response.isSuccess || response.data == null) return false;
 
       final snapshots = response.data!
           .map<MessageItem>(
@@ -3531,7 +3591,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
           )
           .where((message) => !deletedIds.contains(message.id))
           .toList();
-      if (snapshots.isEmpty || !mounted) return;
+      if (snapshots.isEmpty || !mounted) return false;
 
       final beforeById = <String, MessageItem>{
         for (final message in state) message.id: message,
@@ -3558,8 +3618,10 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
         '[Message] Recent reconciliation: chatId=$chatId '
         'snapshots=${snapshots.length} changed=$changed',
       );
+      return true;
     } catch (e) {
       debugPrint('[Message] Recent reconciliation failed: $e');
+      return false;
     } finally {
       _isReconcilingRecent = false;
     }
@@ -3881,8 +3943,9 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
           ? state.map((m) => m.seq).reduce((a, b) => a > b ? a : b)
           : 0;
 
+      var reconciled = false;
       if (hasLocalWindow) {
-        await _mergeServerMessages(
+        reconciled = await _mergeServerMessages(
           deletedIdsFuture: Future<Set<String>>.value(deletedIds),
           responseFuture: _chatService.getMessages(chatId, limit: 30),
           localMaxSeq: localMaxSeq,
@@ -3891,12 +3954,13 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
         await _deltaSyncAfterReconnect();
         await _backfillInitialHistoryWindow();
       } else {
-        await _mergeServerMessages(
+        reconciled = await _mergeServerMessages(
           deletedIdsFuture: Future<Set<String>>.value(deletedIds),
           responseFuture: _chatService.getMessages(chatId, limit: 30),
           localMaxSeq: localMaxSeq,
         );
       }
+      if (reconciled) _markMessageWindowFresh?.call();
     } catch (e) {
       debugPrint('[Message] loadMessages error: $e');
     } finally {
@@ -3909,7 +3973,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     }
   }
 
-  Future<void> _mergeServerMessages({
+  Future<bool> _mergeServerMessages({
     required Future<Set<String>> deletedIdsFuture,
     required Future<dynamic> responseFuture,
     required int localMaxSeq,
@@ -3919,7 +3983,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
       final deletedIds = results[0] as Set<String>;
       final response = results[1] as dynamic;
 
-      if (!mounted) return;
+      if (!mounted) return false;
 
       if (response.isSuccess && response.data != null) {
         if (response.data!.isEmpty) {
@@ -3927,7 +3991,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
           // history was cleared remotely, so stale local messages must not be
           // rendered again on the next entry.
           await _clearHistoryFromServerEmpty();
-          return;
+          return true;
         }
 
         // Keep local timestamps so server createdAt values do not reorder failed local messages.
@@ -3967,9 +4031,12 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
         });
 
         _prefetchMediaThumbnails(messages.take(5).toList());
+        return true;
       }
+      return false;
     } catch (e) {
       debugPrint('[Message] merge server messages error: $e');
+      return false;
     }
   }
 
@@ -4061,10 +4128,11 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
 
       String? imageUrl;
 
-      if (msg.type == MessageItemType.image && msg.mediaUrl != null) {
+      final thumbnail = msg.thumbnail?.trim() ?? '';
+      if (thumbnail.isNotEmpty) {
+        imageUrl = thumbnail;
+      } else if (msg.type == MessageItemType.image && msg.mediaUrl != null) {
         imageUrl = msg.mediaUrl;
-      } else if (msg.type == MessageItemType.video && msg.thumbnail != null) {
-        imageUrl = msg.thumbnail;
       }
 
       if (imageUrl == null || imageUrl.isEmpty) continue;

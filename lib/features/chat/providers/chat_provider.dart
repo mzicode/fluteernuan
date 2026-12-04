@@ -34,15 +34,14 @@ import '../../../shared/widgets/avatar_widget.dart';
 import '../services/emoji_store_service.dart';
 import '../services/group_join_marker_store.dart';
 import '../utils/call_preview_formatter.dart';
+import '../utils/chat_sync_policy.dart';
 import '../utils/system_message_text.dart';
 import 'message_provider.dart'
     show
         MessageItem,
         MessageMemoryWindowCache,
         messageListProvider,
-        persistMessageItemsToIsarCache,
-        persistMessageItemsToWebWindowCache,
-        readWebMessageWindowMaxSeq;
+        persistMessageItemsToIsarCache;
 
 const Object _chatItemUnset = Object();
 
@@ -612,10 +611,8 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   final Map<String, int> _readThroughSeq = <String, int>{};
   /// 防止 WS 重连后并发执行多轮「全会话增量预取」
   bool _prefetchMissedMessagesRunning = false;
-  bool _hotPrewarmRunning = false;
   Future<void>? _initializeFuture;
   DateTime? _lastMissedMessageSyncTime;
-  DateTime? _lastHotPrewarmTime;
   /// 本地刚清除过的会话：短时间内列表刷新若仍带回旧预览，强制保持空态。
   final Map<String, DateTime> _locallyClearedAt = <String, DateTime>{};
   static const Duration _localClearGuard = Duration(seconds: 45);
@@ -846,7 +843,6 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
         final chatId = data['chat_id']?.toString();
         if (chatId == null || chatId.isEmpty) return;
         _ref.invalidate(chatDetailProvider(chatId));
-        _ref.invalidate(chatMembersProvider(chatId));
       }),
     );
 
@@ -949,16 +945,15 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
       }),
     );
 
-    // 监听群组/频道成员变化
+    // 监听群组/频道成员变化。只刷新当前打开的会话详情，
+    // 用来更新群名和人数。不再因此重拉全体成员或整份会话列表。
     _wsHandlerIds.add(
       _wsService.registerHandler('chat_update', (data) {
         final chatId = data['chat_id'] as String?;
         debugPrint('[Chat] Chat updated: $chatId');
-        if (chatId != null) {
+        if (chatId != null && chatId.isNotEmpty) {
           _ref.invalidate(chatDetailProvider(chatId));
-          _ref.invalidate(chatMembersProvider(chatId));
         }
-        loadFromServer();
       }),
     );
 
@@ -1010,6 +1005,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
               Map<String, dynamic>.from(rawMessage),
             );
             final preview = _previewForMessage(message);
+            markMessageWindowStaleIfInactive(message.chatId);
             _handleMessageEdited(
               message.chatId,
               preview.$1,
@@ -1027,6 +1023,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
         final msgId = data['msg_id']?.toString();
         final msgSeq = (data['seq'] as num?)?.toInt();
         if (chatId != null && newContent != null) {
+          markMessageWindowStaleIfInactive(chatId);
           _handleMessageEdited(
             chatId,
             newContent,
@@ -1043,6 +1040,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
         final chatId = data['chat_id'] as String?;
         final msgSeq = (data['msg_seq'] as num?)?.toInt();
         if (chatId != null) {
+          markMessageWindowStaleIfInactive(chatId);
           // Notification validity is independent of whether this message is
           // still the conversation preview. Never let the preview guard leave
           // revoked unread content visible in the Android notification tray.
@@ -1055,17 +1053,50 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
           );
           final chat = _findChatById(chatId);
           if (chat != null) {
-            // 仅当被撤回消息是最后一条时才更新预览
-            if (msgSeq != null && msgSeq > 0 && chat.lastMessageSeq != msgSeq) {
+            // 只改这一行。序号对不上时不重拉整份会话列表。
+            if (msgSeq == null || msgSeq <= 0 || chat.lastMessageSeq != msgSeq) {
               return;
             }
-            // Keep the current preview until the authoritative server list
-            // arrives, then replace it with the previous real message.
-            unawaited(silentRefresh(bypassDebounce: true));
+            final revokedText = _chatProviderText(
+              zhCN: '消息已撤回',
+              zhTW: '訊息已撤回',
+              en: 'Message revoked',
+            );
+            final updated = chat.copyWith(
+              lastMessage: revokedText,
+              lastMessageType: MessageContentType.text,
+              lastMessageMediaUrl: null,
+            );
+            state = state.copyWith(
+              pinnedChats: [
+                for (final item in state.pinnedChats)
+                  if (item.id == chatId) updated else item,
+              ],
+              regularChats: [
+                for (final item in state.regularChats)
+                  if (item.id == chatId) updated else item,
+              ],
+            );
+            _updateChatsInCache([updated]);
           }
         }
       }),
     );
+
+    // 这些事件不产生新序号。人不在会话里时记下，下次打开再核对最近一页。
+    for (final eventType in <String>[
+      WSMessageType.reaction,
+      WSMessageType.readReceipt,
+      'read',
+      WSMessageType.delivered,
+      WSMessageType.messageDelivered,
+    ]) {
+      _wsHandlerIds.add(
+        _wsService.registerHandler(eventType, (data) {
+          markMessageWindowStaleIfInactive(data['chat_id']?.toString());
+        }),
+      );
+    }
 
     // 监听成员禁言状态变更
     _wsHandlerIds.add(
@@ -1080,7 +1111,6 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
         );
         if (chatId != null && userId != null) {
           _ref.invalidate(myMuteStatusProvider((chatId, userId)));
-          _ref.invalidate(chatMembersProvider(chatId));
         }
       }),
     );
@@ -1882,121 +1912,6 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   }
 
   /// 播放通知音效
-  void _scheduleHotChatPrewarm(
-    List<ChatItem> chats, {
-    required String reason,
-  }) {
-    if (_isDisposed || chats.isEmpty || _hotPrewarmRunning) return;
-    final now = DateTime.now();
-    if (_lastHotPrewarmTime != null &&
-        now.difference(_lastHotPrewarmTime!) < const Duration(seconds: 30)) {
-      return;
-    }
-    _lastHotPrewarmTime = now;
-    final snapshot = List<ChatItem>.of(chats);
-    unawaited(
-      Future<void>.delayed(const Duration(milliseconds: 900), () {
-        return _prewarmHotChats(snapshot, reason: reason);
-      }),
-    );
-  }
-
-  Future<void> _prewarmHotChats(
-    List<ChatItem> chats, {
-    required String reason,
-  }) async {
-    if (_isDisposed || _hotPrewarmRunning) return;
-    final accountId = _getCurrentUserId();
-    if (accountId == null || accountId.isEmpty) return;
-
-    _hotPrewarmRunning = true;
-    final span = PerformanceTraceService.start('chat.hot_prewarm');
-    var warmed = 0;
-    try {
-      final priorityIds = _subscriptionChatIds(chats, limit: 8).toSet();
-      final targets = chats
-          .where(
-            (chat) =>
-                chat.id != _activeChatId &&
-                priorityIds.contains(chat.id) &&
-                !_isLocallyClearedRecently(chat.id),
-          )
-          .take(5)
-          .toList();
-
-      for (final chat in targets) {
-        if (_isDisposed) break;
-        try {
-          final maxSeq = await _cachedMaxSeqForHotChat(accountId, chat.id);
-          if (chat.lastMessageSeq > 0 && maxSeq >= chat.lastMessageSeq) {
-            await Future<void>.delayed(const Duration(milliseconds: 40));
-            continue;
-          }
-          if (maxSeq == 0 && chat.unreadCount == 0 && reason != 'load') {
-            await Future<void>.delayed(const Duration(milliseconds: 40));
-            continue;
-          }
-          final response = maxSeq > 0
-              ? await _chatService.syncMessages(chat.id, lastSeq: maxSeq)
-              : await _chatService.getMessages(chat.id, limit: 20);
-          if (!response.isSuccess ||
-              response.data == null ||
-              response.data!.isEmpty) {
-            await Future<void>.delayed(const Duration(milliseconds: 80));
-            continue;
-          }
-          final items = response.data!
-              .map((msg) => MessageItem.fromApiMessage(msg, accountId))
-              .toList();
-          await _persistHotChatMessages(accountId, chat.id, items);
-          MessageMemoryWindowCache.write(
-            accountId: accountId,
-            chatId: chat.id,
-            messages: items,
-          );
-          warmed++;
-        } catch (e) {
-          debugPrint('[Chat] Hot prewarm failed for ${chat.id}: $e');
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-      }
-    } finally {
-      _hotPrewarmRunning = false;
-      span.finish('reason=$reason warmed=$warmed');
-    }
-  }
-
-  Future<int> _cachedMaxSeqForHotChat(String accountId, String chatId) async {
-    if (PlatformUtils.isWeb) {
-      return readWebMessageWindowMaxSeq(accountId: accountId, chatId: chatId);
-    }
-    if (!IsarService.instance.isAvailable) return 0;
-    final last = await IsarService.instance.isar.messageModels
-        .filter()
-        .accountIdEqualTo(accountId)
-        .chatIdEqualTo(chatId)
-        .sortBySeqDesc()
-        .findFirst();
-    return last?.seq ?? 0;
-  }
-
-  Future<void> _persistHotChatMessages(
-    String accountId,
-    String chatId,
-    List<MessageItem> items,
-  ) async {
-    if (items.isEmpty) return;
-    if (PlatformUtils.isWeb) {
-      await persistMessageItemsToWebWindowCache(
-        items,
-        accountId: accountId,
-        chatId: chatId,
-      );
-      return;
-    }
-    await persistMessageItemsToIsarCache(items, accountId: accountId);
-  }
-
   void _playNotificationSound(ChatItemType type) {
     try {
       final soundService = _ref.read(notificationSoundServiceProvider.notifier);
@@ -2723,6 +2638,31 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   DateTime? _lastLoadTime;
   static const _minLoadInterval = Duration(milliseconds: 500);
   static const _minSilentLoadInterval = Duration(seconds: 2);
+  final Map<String, DateTime> _messageWindowFreshAt = <String, DateTime>{};
+  DateTime? _messageWindowInvalidatedAt;
+
+  void markMessageWindowFresh(String chatId) {
+    if (chatId.isEmpty) return;
+    _messageWindowFreshAt[chatId] = DateTime.now();
+  }
+
+  void invalidateMessageWindows() {
+    _messageWindowInvalidatedAt = DateTime.now();
+  }
+
+  /// 会话页还开着时，页面自己的监听会改内存和本地缓存。
+  void markMessageWindowStaleIfInactive(String? chatId) {
+    if (chatId == null || chatId.isEmpty) return;
+    if (_ref.exists(messageListProvider(chatId))) return;
+    _messageWindowFreshAt.remove(chatId);
+  }
+
+  bool messageWindowNeedsReconcile(String chatId) {
+    return messageWindowNeedsServerReconcile(
+      freshAt: _messageWindowFreshAt[chatId],
+      invalidatedAt: _messageWindowInvalidatedAt,
+    );
+  }
 
   void _markChatHistoryClearedLocally(String chatId) {
     if (chatId.isEmpty) return;
@@ -2755,7 +2695,6 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     }
     return chat.copyWith(
       clearLastMessage: true,
-      clearLastMessageTime: true,
       clearLastMessageSender: true,
       clearLastMessageType: true,
       lastMessageMediaUrl: null,
@@ -2921,7 +2860,6 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
           final chatIds = _subscriptionChatIds(chats);
           _wsService.subscribeChats(chatIds);
         }
-        _scheduleHotChatPrewarm(chats, reason: 'load');
 
         // 异步写入 Isar，使用增量更新避免数据丢失
         unawaited(_saveChatListToWebCache(chats));
@@ -2965,15 +2903,6 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
           }
         });
 
-        // 延迟预取头像，不阻塞首屏渲染
-        Future.delayed(const Duration(milliseconds: 300), () {
-          final avatarUrls = chats
-              .map((c) => c.avatar)
-              .whereType<String>()
-              .where((u) => u.isNotEmpty)
-              .toList();
-          AvatarCacheManager.prefetchUrls(avatarUrls);
-        });
       } else {
         state = state.copyWith(
           isLoading: false,
@@ -3166,7 +3095,6 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
         }
 
         // 异步写入 Isar
-        _scheduleHotChatPrewarm(chats, reason: 'silent');
 
         Future.microtask(() async {
           if (_isDisposed) {
@@ -3225,7 +3153,12 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
 
     final span = PerformanceTraceService.start('chat.syncMissedMessages');
     try {
-      await silentRefresh(bypassDebounce: true);
+      final listLoadedRecently = _lastLoadTime != null &&
+          DateTime.now().difference(_lastLoadTime!) <
+              const Duration(seconds: 5);
+      if (!listLoadedRecently) {
+        await silentRefresh(bypassDebounce: force);
+      }
       await _prefetchMissedMessages(reason: reason);
     } catch (e) {
       debugPrint('[Chat] Missed message sync failed ($reason): $e');
@@ -3235,6 +3168,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   }
 
   Future<void> _onWebSocketReconnectedResume() async {
+    invalidateMessageWindows();
     await syncMissedMessages(reason: 'ws_reconnected', force: true);
   }
 
@@ -3272,7 +3206,12 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
               .sortBySeqDesc()
               .findFirst();
           final maxSeq = last?.seq ?? 0;
-          if (chat.lastMessageSeq > 0 && maxSeq >= chat.lastMessageSeq) {
+          if (chat.id == _activeChatId) continue;
+          if (!chatNeedsMissedMessageSync(
+            serverLastSeq: chat.lastMessageSeq,
+            localMaxSeq: maxSeq,
+            unreadCount: chat.unreadCount,
+          )) {
             continue;
           }
           final resp = await _chatService.syncMessages(
@@ -3620,7 +3559,6 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     updateChat(
       chat.copyWith(
         clearLastMessage: true,
-        clearLastMessageTime: true,
         clearLastMessageSender: true,
         clearLastMessageType: true,
         lastMessageMediaUrl: null,
@@ -4132,14 +4070,21 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     if (_isDisposed) return false;
 
     if (response.isSuccess) {
-      final chat = _findChatById(groupId);
-      if (chat != null) {
-        final updatedChat = chat.copyWith(
-          memberIds: [...chat.memberIds, ...memberIds],
-        );
-        updateChat(updatedChat);
+      final data = response.data;
+      final requiresApproval =
+          data is Map && data['requires_approval'] == true;
+      final added = data is Map ? data['added'] : null;
+      final addedCount = added is num ? added.toInt() : 0;
+      if (!requiresApproval && addedCount > 0) {
+        final chat = _findChatById(groupId);
+        if (chat != null) {
+          final updatedChat = chat.copyWith(
+            memberIds: [...chat.memberIds, ...memberIds],
+          );
+          updateChat(updatedChat);
+        }
       }
-      return true;
+      return !requiresApproval && addedCount > 0;
     }
 
     return false;

@@ -3,17 +3,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:lottie/lottie.dart';
-import '../../../shared/widgets/web_safe_lottie.dart';
 import 'package:universal_io/io.dart';
 
 import '../../../core/i18n/app_localizations.dart';
 import '../../../core/theme/app_colors.dart';
-import '../../../core/constants/emoji_animations.dart';
 import '../../../core/services/media_cache_manager.dart';
 import '../../../core/services/notification_sound_service.dart';
 import '../../../shared/widgets/avatar_widget.dart';
-import '../../../shared/widgets/animated_gif_image.dart';
 import '../../../shared/widgets/colored_name_widget.dart';
 import '../../../shared/widgets/emoji_status_widget.dart';
 import '../../../shared/widgets/official_badge.dart';
@@ -212,6 +208,7 @@ class _ChatListItemState extends State<ChatListItem>
   Widget _buildNormalButtons() {
     return Row(
       mainAxisAlignment: MainAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // 标记已读
         _ActionButton(
@@ -292,6 +289,7 @@ class _ChatListItemState extends State<ChatListItem>
   Widget _buildDeleteConfirmButtons() {
     return Row(
       mainAxisAlignment: MainAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // 确认删除按钮
         GestureDetector(
@@ -544,47 +542,58 @@ class _ChatListItemState extends State<ChatListItem>
 
   /// 移动端列表项（滑动操作）
   Widget _buildMobileItem(BuildContext context, bool isDark) {
+    final actionWidth = _showDeleteConfirm
+        ? _actionButtonWidth * 2.3
+        : _deleteMaxDragExtent;
     return Column(
       children: [
         SizedBox(
-          height: 78, // 缁熶竴楂樺害
-          child: Stack(
-            children: [
-              // 背景操作按钮
-              Positioned.fill(
-                child: _showDeleteConfirm
-                    ? _buildDeleteConfirmButtons()
-                    : _buildNormalButtons(),
-              ),
-              // 前景内容
-              GestureDetector(
-                onHorizontalDragUpdate: _handleDragUpdate,
-                onHorizontalDragEnd: _handleDragEnd,
-                onTap: () {
-                  if (_isOpen) {
-                    _close();
-                  } else {
-                    HapticFeedback.selectionClick();
-                    widget.onTap?.call();
-                  }
-                },
-                child: Transform.translate(
-                  offset: Offset(-_dragExtent, 0),
-                  child: Container(
-                    color: widget.isSelected
-                        ? AppColors.emphasisSoftFor(context)
-                        : (isDark
-                            ? AppColors.darkSurface
-                            : AppColors.lightSurface),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 11,
+          height: 78,
+          child: ClipRect(
+            child: Stack(
+              children: [
+                Positioned(
+                  top: 0,
+                  bottom: 0,
+                  right: 0,
+                  width: actionWidth,
+                  child: _showDeleteConfirm
+                      ? _buildDeleteConfirmButtons()
+                      : _buildNormalButtons(),
+                ),
+                Positioned(
+                  top: 0,
+                  bottom: 0,
+                  left: -_dragExtent,
+                  right: _dragExtent,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onHorizontalDragUpdate: _handleDragUpdate,
+                    onHorizontalDragEnd: _handleDragEnd,
+                    onTap: () {
+                      if (_isOpen) {
+                        _close();
+                      } else {
+                        HapticFeedback.selectionClick();
+                        widget.onTap?.call();
+                      }
+                    },
+                    child: Container(
+                      color: widget.isSelected
+                          ? AppColors.emphasisSoftFor(context)
+                          : (isDark
+                              ? AppColors.darkSurface
+                              : AppColors.lightSurface),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 11,
+                      ),
+                      child: _buildContent(isDark),
                     ),
-                    child: _buildContent(isDark),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         // 分隔线
@@ -1248,16 +1257,15 @@ class _ChatListItemState extends State<ChatListItem>
         errorBuilder: (_, __) => fallback,
       );
     } else if (_isLocalPreviewPath(url)) {
-      final file = File(url);
-      image = file.existsSync()
-          ? Image.file(
-              file,
-              width: size,
-              height: size,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => fallback,
-            )
-          : fallback;
+      image = Image.file(
+        File(url),
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        cacheWidth: 96,
+        cacheHeight: 96,
+        errorBuilder: (_, __, ___) => fallback,
+      );
     } else if (url.startsWith('http')) {
       image = CachedNetworkImage(
         imageUrl: url,
@@ -1321,138 +1329,24 @@ class _ChatListItemState extends State<ChatListItem>
       );
     }
 
-    // 检测是否是纯表情消息（1-3个表情）
-    final chars = message.trim().characters.toList();
-    if (chars.isNotEmpty && chars.length <= 3) {
-      final animatedEmojis = <AnimatedEmoji>[];
-      bool allEmoji = true;
-
-      for (final char in chars) {
-        final animated = EmojiAnimations.findByEmoji(char);
-        if (animated != null) {
-          animatedEmojis.add(animated);
-        } else if (!_isEmoji(char)) {
-          allEmoji = false;
-          break;
-        }
-      }
-
-      // 如果是纯表情消息，渲染静态表情；发送者名过长时仍要正确省略。
-      if (allEmoji && animatedEmojis.isNotEmpty) {
-        return Row(
-          children: [
-            if (senderText.isNotEmpty)
-              Flexible(
-                child: Text(
-                  senderText,
-                  style: TextStyle(fontSize: 14, color: textColor),
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            // 列表预览中禁用动画以节省 CPU/GPU
-            ...animatedEmojis.map(
-              (emoji) => SizedBox(
-                width: 20,
-                height: 20,
-                child: WebSafeLottie.asset(
-                  emoji.path,
-                  repeat: false,
-                  animate: false,
-                  fit: BoxFit.contain,
-                ),
-              ),
-            ),
-          ],
-        );
-      }
-    }
-
-    // 普通消息或混合内容 - 渲染带内嵌小动画的富文本
+    // 列表只画文字。动画表情留在聊天页里播放，避免滑动时解析 Lottie。
     return _buildRichMessagePreview(senderText, message, textColor);
   }
 
-  /// 构建富文本消息预览（文字+小动画表情）
-  ///
-  /// 必须用 [Text.rich] + ellipsis，禁止 ClipRect/Row 硬裁切，
-  /// 否则长预览会在右侧置顶/未读图标前被「切断」半截字。
+  /// 一行预览。用文字省略，避免 Row 把长句从置顶、未读图标前切断。
   Widget _buildRichMessagePreview(
     String senderText,
     String message,
     Color textColor,
   ) {
     final style = TextStyle(fontSize: 14, color: textColor, height: 1.2);
-    final chars = message.characters.toList();
-    final spans = <InlineSpan>[];
-    var hasAnimatedEmoji = false;
-
-    if (senderText.isNotEmpty) {
-      spans.add(TextSpan(text: senderText, style: style));
-    }
-
-    final textBuffer = StringBuffer();
-    void flushText() {
-      if (textBuffer.isEmpty) return;
-      spans.add(TextSpan(text: textBuffer.toString(), style: style));
-      textBuffer.clear();
-    }
-
-    for (final char in chars) {
-      final animated = EmojiAnimations.findByEmoji(char);
-      if (animated != null) {
-        flushText();
-        hasAnimatedEmoji = true;
-        spans.add(
-          WidgetSpan(
-            alignment: PlaceholderAlignment.middle,
-            child: SizedBox(
-              width: 18,
-              height: 18,
-              child: WebSafeLottie.asset(
-                animated.path,
-                repeat: false,
-                animate: false,
-                fit: BoxFit.contain,
-              ),
-            ),
-          ),
-        );
-      } else {
-        textBuffer.write(char);
-      }
-    }
-    flushText();
-
-    if (!hasAnimatedEmoji) {
-      return Text(
-        senderText + message,
-        style: style,
-        maxLines: 1,
-        softWrap: false,
-        overflow: TextOverflow.ellipsis,
-      );
-    }
-
-    return Text.rich(
-      TextSpan(children: spans),
+    return Text(
+      senderText + message,
+      style: style,
       maxLines: 1,
       softWrap: false,
       overflow: TextOverflow.ellipsis,
     );
-  }
-
-  /// 检测字符是否是emoji
-  bool _isEmoji(String char) {
-    if (char.isEmpty) return false;
-    final rune = char.runes.first;
-    return (rune >= 0x1F300 && rune <= 0x1F9FF) ||
-        (rune >= 0x2600 && rune <= 0x26FF) ||
-        (rune >= 0x2700 && rune <= 0x27BF) ||
-        (rune >= 0xFE00 && rune <= 0xFE0F) ||
-        (rune >= 0x1F600 && rune <= 0x1F64F) ||
-        (rune >= 0x1F680 && rune <= 0x1F6FF) ||
-        (rune >= 0x1F1E0 && rune <= 0x1F1FF);
   }
 }
 

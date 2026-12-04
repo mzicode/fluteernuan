@@ -553,6 +553,8 @@ class _QRScannerPageState extends ConsumerState<QRScannerPage>
       final api = ref.read(apiClientProvider);
       final response = await api.post<Map<String, dynamic>>(
         '/chat/invite/$inviteLink/join',
+        data: <String, dynamic>{},
+        retryNetworkErrors: false,
         fromJson: (data) => data as Map<String, dynamic>,
       );
 

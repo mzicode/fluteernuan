@@ -237,8 +237,23 @@ class WalletBubbleRefreshNotifier extends ChangeNotifier {
   static WalletBubbleRefreshNotifier get instance => _instance;
   WalletBubbleRefreshNotifier._();
 
-  /// 触发所有可见气泡刷新
-  void refresh() {
+  /// 最近一次需要刷新的红包或转账。只通知对应的那一个气泡。
+  String? redPacketId;
+  String? transferId;
+
+  void refreshRedPacket(String id) {
+    final normalized = id.trim();
+    if (normalized.isEmpty) return;
+    redPacketId = normalized;
+    transferId = null;
+    notifyListeners();
+  }
+
+  void refreshTransfer(String id) {
+    final normalized = id.trim();
+    if (normalized.isEmpty) return;
+    transferId = normalized;
+    redPacketId = null;
     notifyListeners();
   }
 }
@@ -304,20 +319,13 @@ class _LiveRedPacketBubbleState extends ConsumerState<_LiveRedPacketBubble> {
       );
       if (diskCached != null && mounted) {
         setState(() => _liveData = diskCached);
-        if (diskCached.status != RedPacketStatus.active) return;
       }
-    }
-    // 3. 仍是 active（或无缓存），延迟拉取最新状态
-    final current = _liveData ?? widget.redPacket;
-    if (current.status == RedPacketStatus.active) {
-      final delay = 200 + (widget.redPacket.id.hashCode % 800).abs();
-      Future.delayed(Duration(milliseconds: delay), () {
-        if (mounted) _fetchStatus();
-      });
     }
   }
 
   void _onGlobalRefresh() {
+    final id = WalletBubbleRefreshNotifier.instance.redPacketId;
+    if (id == null || id != widget.redPacket.id) return;
     final current = _liveData ?? widget.redPacket;
     if (current.status == RedPacketStatus.active) {
       _fetchStatus();
@@ -368,7 +376,13 @@ class _LiveRedPacketBubbleState extends ConsumerState<_LiveRedPacketBubble> {
         currency: currency,
       ),
     );
-    _fetchStatus();
+    final cached = WalletStatusCache.instance.getCachedRedPacket(
+      widget.redPacket.id,
+      generation: _cacheGeneration,
+    );
+    if (cached != null && mounted) {
+      setState(() => _liveData = cached);
+    }
   }
 
   @override
@@ -452,6 +466,8 @@ class _LiveTransferBubbleState extends ConsumerState<_LiveTransferBubble> {
   }
 
   void _onGlobalRefresh() {
+    final id = WalletBubbleRefreshNotifier.instance.transferId;
+    if (id == null || id != widget.transfer.id) return;
     final current = _liveData ?? widget.transfer;
     if (current.status == TransferStatus.pending) {
       _fetchStatus();

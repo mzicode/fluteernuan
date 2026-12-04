@@ -437,7 +437,6 @@ class _SendRedPacketPageState extends ConsumerState<SendRedPacketPage> {
     setState(() => _isLoading = true);
 
     try {
-      // 调用真实 API 发送红包
       final response = await ref.read(walletProvider.notifier).sendRedPacket(
             chatId: widget.chatId,
             type: widget.isGroup && _isRandom

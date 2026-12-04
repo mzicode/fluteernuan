@@ -151,9 +151,21 @@ class _VideoPlayerPageState extends State<_VideoPlayerPage>
     if (chatId.isEmpty || messageId.isEmpty) return false;
     try {
       final container = ProviderScope.containerOf(context, listen: false);
+      final current = container
+          .read(messageListProvider(chatId))
+          .where((message) => message.id == messageId);
+      final mediaIds = <String>[
+        for (final message in current) ...<String>[
+          message.mediaId ?? '',
+          message.thumbnailMediaId ?? '',
+        ],
+      ];
       await container
           .read(messageListProvider(chatId).notifier)
-          .refreshPrivateMediaAccess(forceRefresh: true);
+          .refreshPrivateMediaAccess(
+            forceRefresh: true,
+            mediaIds: mediaIds,
+          );
       if (!mounted) return false;
       final messages = container.read(messageListProvider(chatId));
       for (final message in messages) {

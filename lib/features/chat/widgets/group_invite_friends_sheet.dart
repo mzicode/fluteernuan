@@ -6,13 +6,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/i18n/app_localizations.dart';
 import '../../../core/i18n/server_message_localizer.dart';
-import '../../../core/services/api/api_client.dart';
 import '../../../core/services/api/chat_service.dart' as api;
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/avatar_widget.dart';
 import '../../../shared/widgets/colored_name_widget.dart';
 import '../../../shared/widgets/emoji_status_widget.dart';
 import '../providers/chat_provider.dart';
+import '../utils/group_invite_result.dart';
 
 String _inviteText(
   BuildContext context, {
@@ -132,6 +132,7 @@ class _GroupInviteFriendsSheetState
           await ref.read(api.chatServiceProvider).getInviteCandidates(
                 widget.chatId,
                 page: requestPage,
+                pageSize: 20,
                 keyword: keyword,
               );
       if (!mounted || requestToken != _requestToken) return;
@@ -147,6 +148,7 @@ class _GroupInviteFriendsSheetState
         });
         if (response.message.trim().isNotEmpty) {
           _showSnack(
+            ScaffoldMessenger.maybeOf(context),
             _inviteServerMessage(
               context,
               response.message,
@@ -207,19 +209,141 @@ class _GroupInviteFriendsSheetState
     });
   }
 
-  int _addedCount(ApiResponse response) {
-    final data = response.data;
-    if (data is Map) {
-      final added = data['added'];
-      if (added is int) return added;
-      return int.tryParse(added?.toString() ?? '') ?? 0;
+  String _skipSummary(List<GroupInviteSkip> skipped) {
+    final counts = <String, int>{};
+    for (final item in skipped) {
+      counts[item.reason] = (counts[item.reason] ?? 0) + 1;
     }
-    return 0;
+    final lines = <String>[];
+    void add(String reason, String zhCN, String zhTW, String en) {
+      final count = counts[reason] ?? 0;
+      if (count <= 0) return;
+      lines.add(
+        _inviteText(context, zhCN: zhCN, zhTW: zhTW, en: en)
+            .replaceAll('{count}', '$count'),
+      );
+    }
+
+    add(
+      'not_friend',
+      '{count} 人不是好友',
+      '{count} 人不是好友',
+      '{count} people are not friends',
+    );
+    add(
+      'already_member',
+      '{count} 人已在群内',
+      '{count} 人已在群內',
+      '{count} people are already in the group',
+    );
+    add(
+      'inactive',
+      '{count} 人账号不可用',
+      '{count} 人帳號不可用',
+      '{count} accounts are unavailable',
+    );
+    add(
+      'capacity',
+      '群名额不足，{count} 人未加入',
+      '群名額不足，{count} 人未加入',
+      'The group is full. {count} people were not added',
+    );
+    final known = {'not_friend', 'already_member', 'inactive', 'capacity'};
+    final other = skipped.where((item) => !known.contains(item.reason)).length;
+    if (other > 0) {
+      lines.add(
+        _inviteText(
+          context,
+          zhCN: '$other 人未能邀请',
+          zhTW: '$other 人未能邀請',
+          en: '$other people could not be invited',
+        ),
+      );
+    }
+    return lines.join('，');
   }
 
-  void _showSnack(String message, {bool isError = false}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+  String _outcomeMessage(GroupInviteOutcome outcome) {
+    final lines = <String>[];
+    if (outcome.added > 0 && !outcome.requiresApproval) {
+      lines.add(
+        _inviteText(
+          context,
+          zhCN: '已直接加入 ${outcome.added} 人',
+          zhTW: '已直接加入 ${outcome.added} 人',
+          en: 'Added ${outcome.added} people',
+        ),
+      );
+    }
+    final skips = _skipSummary(outcome.skipped);
+    if (skips.isNotEmpty) lines.add(skips);
+    if (lines.isEmpty) {
+      return _inviteText(
+        context,
+        zhCN: '未新增成员，请重新确认',
+        zhTW: '未新增成員，請重新確認',
+        en: 'No members were added. Please review and try again.',
+      );
+    }
+    return lines.join('，');
+  }
+
+  Future<void> _showPendingInviteDialog({required bool alreadyPending}) {
+    final title = alreadyPending
+        ? _inviteText(
+            context,
+            zhCN: '正在审核中',
+            zhTW: '正在審核中',
+            en: 'Already Under Review',
+          )
+        : _inviteText(
+            context,
+            zhCN: '邀请已提交',
+            zhTW: '邀請已提交',
+            en: 'Invite Submitted',
+          );
+    final content = alreadyPending
+        ? _inviteText(
+            context,
+            zhCN: '正在审核中，无需重复邀请。',
+            zhTW: '正在審核中，無需重複邀請。',
+            en: 'This invite is already under review. No need to invite again.',
+          )
+        : _inviteText(
+            context,
+            zhCN: '请等待群主或管理员审核，无需重复邀请。',
+            zhTW: '請等待群主或管理員審核，無需重複邀請。',
+            en: 'Please wait for the owner or an admin to review. No need to invite again.',
+          );
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(
+              _inviteText(
+                context,
+                zhCN: '我知道了',
+                zhTW: '我知道了',
+                en: 'Got it',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showSnack(
+    ScaffoldMessengerState? messenger,
+    String message, {
+    bool isError = false,
+  }) {
+    messenger?.showSnackBar(
       SnackBar(
         content: Text(message),
         backgroundColor: isError ? Colors.red : null,
@@ -243,6 +367,7 @@ class _GroupInviteFriendsSheetState
         .toList();
     if (selected.isEmpty) return;
 
+    final messenger = ScaffoldMessenger.maybeOf(context);
     setState(() => _isLoading = true);
     try {
       final response = await ref.read(api.chatServiceProvider).addMembers(
@@ -252,42 +377,24 @@ class _GroupInviteFriendsSheetState
       if (!mounted) return;
 
       if (response.isSuccess) {
-        final added = _addedCount(response);
-        _refreshGroupData();
-        if (added >= selected.length && added > 0) {
+        final outcome = parseGroupInviteOutcome(response.data);
+        if (outcome.isPendingConfirmed) {
+          // 只有后端确认待审才弹「已提交 / 审核中」；失败或超时不会走到这里。
+          _selectedUserIds.clear();
+          unawaited(_loadCandidates(reset: true));
+          await _showPendingInviteDialog(
+            alreadyPending: outcome.isAlreadyPending,
+          );
+        } else if (outcome.membersJoined) {
+          final message = _outcomeMessage(outcome);
+          _refreshGroupData();
           Navigator.pop(context);
-          _showSnack(
-            _inviteText(
-              context,
-              zhCN: '已成功邀请 $added 位好友',
-              zhTW: '已成功邀請 $added 位好友',
-              en: 'Successfully invited $added friends',
-            ),
-          );
-        } else if (added > 0 && added < selected.length) {
-          _selectedUserIds.clear();
-          unawaited(_loadCandidates(reset: true));
-          _showSnack(
-            _inviteText(
-              context,
-              zhCN: '已新增 $added 人（共选择 ${selected.length} 人），请核对成员列表',
-              zhTW: '已新增 $added 人（共選擇 ${selected.length} 人），請核對成員列表',
-              en:
-                  'Added $added of ${selected.length} selected. Please check the member list.',
-            ),
-          );
+          _showSnack(messenger, message);
         } else {
-          // added=0：不能一律说「全部已在群里」
+          // 待审或未加入：不刷新成员人数，也不打开被邀请人的会话。
           _selectedUserIds.clear();
           unawaited(_loadCandidates(reset: true));
-          _showSnack(
-            _inviteText(
-              context,
-              zhCN: '未新增成员，请重新确认',
-              zhTW: '未新增成員，請重新確認',
-              en: 'No members were added. Please review and try again.',
-            ),
-          );
+          _showSnack(messenger, _outcomeMessage(outcome));
         }
       } else {
         if (response.code == 403) {
@@ -295,6 +402,7 @@ class _GroupInviteFriendsSheetState
           unawaited(_loadCandidates(reset: true));
         }
         _showSnack(
+          messenger,
           _inviteServerMessage(
             context,
             response.message,
@@ -308,6 +416,7 @@ class _GroupInviteFriendsSheetState
     } catch (_) {
       if (!mounted) return;
       _showSnack(
+        messenger,
         _inviteText(
           context,
           zhCN: '邀请失败，请重试',

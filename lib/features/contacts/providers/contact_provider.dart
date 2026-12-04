@@ -13,7 +13,6 @@ import '../../../core/services/api/api_client.dart';
 import '../../../core/services/api/websocket_service.dart';
 import '../../../core/services/storage/models/user_model.dart'
     if (dart.library.js_interop) '../../../core/services/storage/models/user_model_web.dart';
-import '../../../shared/widgets/avatar_widget.dart';
 import '../../chat/providers/chat_provider.dart';
 import '../../vip/models/vip_profile_summary.dart';
 
@@ -724,13 +723,6 @@ class ContactListNotifier extends StateNotifier<List<ContactItem>> {
       } catch (e) {
         debugPrint('[Contact] Failed to cache contacts: $e');
       }
-
-      final avatarUrls = list
-          .map((c) => c.avatar)
-          .whereType<String>()
-          .where((u) => u.isNotEmpty)
-          .toList();
-      AvatarCacheManager.prefetchUrls(avatarUrls);
     } catch (e) {
       debugPrint('[Contact] Load from server failed: $e');
     }
@@ -744,7 +736,7 @@ class ContactListNotifier extends StateNotifier<List<ContactItem>> {
   /// 静默刷新联系人列表（从后台恢复时使用，不触发UI加载状态）
   Future<void> silentRefresh() async {
     if (_accountId.isEmpty || _isDisposed) return;
-    // 防抖：500ms 内不重复请求
+    if (_isInitialized && !shouldRefresh) return;
     final now = DateTime.now();
     if (_lastLoadTime != null &&
         now.difference(_lastLoadTime!) < _minLoadInterval) {

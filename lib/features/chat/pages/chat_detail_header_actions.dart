@@ -320,7 +320,25 @@ extension _ChatDetailHeaderActions on _ChatDetailPageState {
   }
 
   Widget _buildBackButton(WidgetRef ref) {
-    // 桌面端不显示返回按钮（分栏布局）
+    // 多选时顶部必须能取消；桌面分栏平时仍不显示返回按钮。
+    if (_isSelectionMode) {
+      return TextButton(
+        onPressed: _exitSelectionMode,
+        child: Text(
+          _localizedText(
+            zhCN: '取消',
+            zhTW: '取消',
+            en: 'Cancel',
+          ),
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w500,
+            color: AppColors.primaryFor(context),
+          ),
+        ),
+      );
+    }
+
     if (widget.isDesktopMode) {
       return const SizedBox(width: 12);
     }

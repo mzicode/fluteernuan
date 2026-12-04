@@ -154,11 +154,28 @@ class MainActivity : FlutterFragmentActivity() {
                     }
 
                     "applyPatch" -> {
-                        result.success(applyAndroidPatch(call.arguments))
+                        launchPreparedApk(call.arguments, result)
                     }
 
                     "retryPendingInstall" -> {
-                        result.success(retryPendingApkInstallNow())
+                        val pendingPath = getSharedPreferences(
+                            pendingApkInstallPreferenceName,
+                            Context.MODE_PRIVATE,
+                        ).getString(pendingApkInstallPathKey, null)?.trim().orEmpty()
+                        if (pendingPath.isEmpty()) {
+                            result.success(
+                                mapOf(
+                                    "success" to false,
+                                    "requires_restart" to false,
+                                    "message" to "android_pending_install_missing",
+                                ),
+                            )
+                        } else {
+                            launchPreparedApk(
+                                mapOf("local_file_path" to pendingPath),
+                                result,
+                            )
+                        }
                     }
 
                     else -> result.notImplemented()
@@ -989,6 +1006,98 @@ class MainActivity : FlutterFragmentActivity() {
         return false
     }
 
+    private fun launchPreparedApk(arguments: Any?, result: MethodChannel.Result) {
+        Thread {
+            val payload = arguments as? Map<*, *>
+            val localFilePath = payload?.get("local_file_path")?.toString()?.trim().orEmpty()
+            val patchUrl = payload?.get("patch_url")?.toString()?.trim().orEmpty()
+            val prepared = if (!localFilePath.isNullOrBlank()) {
+                prepareDownloadedApk(localFilePath)
+            } else {
+                null
+            }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) {
+                    result.success(
+                        mapOf(
+                            "success" to false,
+                            "requires_restart" to false,
+                            "message" to "android_installer_launch_failed:activity_destroyed",
+                        ),
+                    )
+                    return@post
+                }
+                val preparedError = prepared?.error
+                val preparedFile = prepared?.file
+                val response: Map<String, Any> = when {
+                    payload == null -> mapOf(
+                        "success" to false,
+                        "requires_restart" to false,
+                        "message" to "patch_params_invalid",
+                    )
+                    preparedError != null -> preparedError
+                    preparedFile != null -> launchSystemApkInstaller(preparedFile)
+                    patchUrl.isNotBlank() -> openPatchUrl(patchUrl)
+                    else -> mapOf(
+                        "success" to false,
+                        "requires_restart" to false,
+                        "message" to "patch_url_missing",
+                    )
+                }
+                result.success(response)
+            }
+        }.start()
+    }
+
+    private class PreparedApk(
+        val file: File? = null,
+        val error: Map<String, Any>? = null,
+    )
+
+    private fun prepareDownloadedApk(localFilePath: String): PreparedApk {
+        val source = File(localFilePath)
+        if (!source.exists() || !source.isFile) {
+            return PreparedApk(
+                error = mapOf(
+                    "success" to false,
+                    "requires_restart" to false,
+                    "message" to "patch_file_missing",
+                ),
+            )
+        }
+        if (source.length() < 4096L) {
+            return PreparedApk(
+                error = mapOf(
+                    "success" to false,
+                    "requires_restart" to false,
+                    "message" to "downloaded_apk_invalid",
+                ),
+            )
+        }
+        val installFile = try {
+            prepareInstallableApk(source)
+        } catch (t: Throwable) {
+            Log.e("HotUpdate", "prepareInstallableApk failed", t)
+            return PreparedApk(
+                error = mapOf(
+                    "success" to false,
+                    "requires_restart" to false,
+                    "message" to "android_apk_prepare_failed:${t.message ?: "unknown"}",
+                ),
+            )
+        }
+        if (!looksLikeZipArchive(installFile)) {
+            return PreparedApk(
+                error = mapOf(
+                    "success" to false,
+                    "requires_restart" to false,
+                    "message" to "android_apk_parse_failed",
+                ),
+            )
+        }
+        return PreparedApk(file = installFile)
+    }
+
     private fun applyAndroidPatch(arguments: Any?): Map<String, Any> {
         val payload = arguments as? Map<*, *>
         if (payload == null) {
@@ -1030,29 +1139,13 @@ class MainActivity : FlutterFragmentActivity() {
             )
         }
 
-        // 复制到 files/hot_update，保证 FileProvider 路径稳定，避免临时目录被清掉后装不了。
-        val installFile = try {
-            prepareInstallableApk(source)
-        } catch (t: Throwable) {
-            Log.e("HotUpdate", "prepareInstallableApk failed", t)
-            return mapOf(
-                "success" to false,
-                "requires_restart" to false,
-                "message" to "android_apk_prepare_failed:${t.message ?: "unknown"}",
-            )
+        val prepared = prepareDownloadedApk(localFilePath)
+        val preparedError = prepared.error
+        if (preparedError != null) {
+            return preparedError
         }
-
-        // 轻量 ZIP 头校验即可；不要在主线程对大包跑 getPackageArchiveInfo，部分机型会卡住导致 UI 停在 100%。
-        if (!looksLikeZipArchive(installFile)) {
-            return mapOf(
-                "success" to false,
-                "requires_restart" to false,
-                "message" to "android_apk_parse_failed",
-            )
-        }
-
         // 对齐产品要求：下载完直接拉起系统安装页，不先跳「未知来源」授权页。
-        return launchSystemApkInstaller(installFile)
+        return launchSystemApkInstaller(prepared.file!!)
     }
 
     private fun prepareInstallableApk(source: File): File {
