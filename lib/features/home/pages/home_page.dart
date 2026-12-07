@@ -82,14 +82,7 @@ class HomePage extends ConsumerWidget {
     }
 
     final unreadChatCount = ref.watch(
-      chatListProvider.select((state) {
-        return state.pinnedChats
-                .where((c) => c.unreadCount > 0)
-                .fold<int>(0, (sum, c) => sum + c.unreadCount) +
-            state.regularChats
-                .where((c) => c.unreadCount > 0)
-                .fold<int>(0, (sum, c) => sum + c.unreadCount);
-      }),
+      chatListProvider.select((state) => state.totalUnreadCount),
     );
     final pendingFriendRequestCount =
         ref.watch(pendingFriendRequestCountProvider);

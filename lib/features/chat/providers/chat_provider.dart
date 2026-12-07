@@ -518,11 +518,42 @@ List<String> groupJoinMarkersReadyToClear({
 
 enum ChatItemType { private, group, channel }
 
+class _ChatListDerivedCache {
+  _ChatListDerivedCache(
+    List<ChatItem> pinnedChats,
+    List<ChatItem> regularChats,
+  ) {
+    var unread = 0;
+    final map = <String, ChatItem>{};
+    final combined = <ChatItem>[];
+    for (final chat in pinnedChats) {
+      if (chat.unreadCount > 0) unread += chat.unreadCount;
+      map[chat.id] = chat;
+      combined.add(chat);
+    }
+    for (final chat in regularChats) {
+      if (chat.unreadCount > 0) unread += chat.unreadCount;
+      map[chat.id] = chat;
+      combined.add(chat);
+    }
+    totalUnreadCount = unread;
+    byId = map;
+    allChats = List<ChatItem>.unmodifiable(combined);
+  }
+
+  late final int totalUnreadCount;
+  late final Map<String, ChatItem> byId;
+  late final List<ChatItem> allChats;
+}
+
 /// 会话列表的可见投影：服务端会话元数据与本地草稿、未读和实时预览在此合并。
 class ChatListState {
+  static final Expando<_ChatListDerivedCache> _derivedCache =
+      Expando<_ChatListDerivedCache>();
+
   final List<ChatItem> pinnedChats;
   final List<ChatItem> regularChats;
-  final Map<String, String> typingByChat; // chatId -> typing display text
+  final Map<String, String> typingByChat; // 兼容保留；实时输入态改由 chatTypingTextProvider 局部派发
   final bool isLoading;
   final bool isSilentLoading; // 静默刷新中（从后台恢复时）
   final String? error;
@@ -537,6 +568,15 @@ class ChatListState {
     this.error,
     this.isInitialized = false,
   });
+
+  _ChatListDerivedCache get _derived {
+    var cached = _derivedCache[this];
+    if (cached == null) {
+      cached = _ChatListDerivedCache(pinnedChats, regularChats);
+      _derivedCache[this] = cached;
+    }
+    return cached;
+  }
 
   ChatListState copyWith({
     List<ChatItem>? pinnedChats,
@@ -560,8 +600,19 @@ class ChatListState {
     );
   }
 
-  /// 获取所有聊天
-  List<ChatItem> get allChats => [...pinnedChats, ...regularChats];
+  /// 获取所有聊天（O(1) 缓存复用）
+  List<ChatItem> get allChats => isEmpty ? const [] : _derived.allChats;
+
+  /// 总未读数（O(1) 缓存复用）
+  int get totalUnreadCount => isEmpty ? 0 : _derived.totalUnreadCount;
+
+  /// 按 ID 快速查询会话（O(1) 哈希查找）
+  ChatItem? findChatById(String id) =>
+      (isEmpty || id.isEmpty) ? null : _derived.byId[id];
+
+  bool hasChat(String id) => findChatById(id) != null;
+
+  bool isChatMuted(String id) => findChatById(id)?.isMuted ?? false;
 
   /// 是否为空
   bool get isEmpty => pinnedChats.isEmpty && regularChats.isEmpty;
@@ -569,6 +620,84 @@ class ChatListState {
   /// 是否在加载中（包括静默加载）
   bool get isRefreshing => isLoading || isSilentLoading;
 }
+
+/// 独立的正在输入状态管理（避免群成员频繁打字触发全局 chatListProvider 重建）
+class ChatTypingNotifier extends StateNotifier<Map<String, String>> {
+  ChatTypingNotifier() : super(const <String, String>{});
+
+  final Map<String, String?> _pendingUpdates = <String, String?>{};
+  Timer? _flushTimer;
+  bool _isDisposed = false;
+  static const Duration _throttleWindow = Duration(milliseconds: 300);
+
+  void setTypingText(String chatId, String? displayText) {
+    if (_isDisposed || chatId.isEmpty) return;
+    final normalized =
+        (displayText != null && displayText.isNotEmpty) ? displayText : null;
+    if (!_pendingUpdates.containsKey(chatId) && state[chatId] == normalized) {
+      return;
+    }
+    _pendingUpdates[chatId] = normalized;
+    _flushTimer ??= Timer(_throttleWindow, _flushPending);
+  }
+
+  void clearChatImmediately(String chatId) {
+    if (_isDisposed || chatId.isEmpty) return;
+    _pendingUpdates.remove(chatId);
+    if (!state.containsKey(chatId)) return;
+    final next = Map<String, String>.from(state)..remove(chatId);
+    state = next;
+  }
+
+  void clearAll() {
+    if (_isDisposed) return;
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _pendingUpdates.clear();
+    if (state.isNotEmpty) {
+      state = const <String, String>{};
+    }
+  }
+
+  void _flushPending() {
+    _flushTimer = null;
+    if (_isDisposed || _pendingUpdates.isEmpty) return;
+    var changed = false;
+    final next = Map<String, String>.from(state);
+    for (final entry in _pendingUpdates.entries) {
+      final value = entry.value;
+      if (value == null) {
+        if (next.remove(entry.key) != null) changed = true;
+      } else if (next[entry.key] != value) {
+        next[entry.key] = value;
+        changed = true;
+      }
+    }
+    _pendingUpdates.clear();
+    if (changed) {
+      state = next;
+    }
+  }
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _pendingUpdates.clear();
+    super.dispose();
+  }
+}
+
+final chatTypingMapProvider =
+    StateNotifierProvider<ChatTypingNotifier, Map<String, String>>((ref) {
+  ref.watch(currentAccountIdProvider);
+  return ChatTypingNotifier();
+});
+
+final chatTypingTextProvider = Provider.family<String?, String>((ref, chatId) {
+  return ref.watch(chatTypingMapProvider.select((map) => map[chatId]));
+});
 
 /// 聊天列表 Provider
 final chatListProvider = StateNotifierProvider<ChatListNotifier, ChatListState>(
@@ -578,7 +707,14 @@ final chatListProvider = StateNotifierProvider<ChatListNotifier, ChatListState>(
     // 使用 ref.read 而非 ref.watch，这些服务不会变化，避免不必要的重建
     final chatService = ref.read(api.chatServiceProvider);
     final wsService = ref.read(webSocketServiceProvider.notifier);
-    return ChatListNotifier(chatService, wsService, ref, accountId);
+    final typingNotifier = ref.read(chatTypingMapProvider.notifier);
+    return ChatListNotifier(
+      chatService,
+      wsService,
+      ref,
+      accountId,
+      typingNotifier: typingNotifier,
+    );
   },
 );
 
@@ -594,6 +730,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   final WebSocketService _wsService;
   final Ref _ref;
   final String _accountId;
+  final ChatTypingNotifier? _typingNotifier;
   final _uuid = const Uuid();
   late final GroupJoinMarkerStore _groupJoinMarkers =
       GroupJoinMarkerStore(_accountId);
@@ -626,7 +763,11 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   final Map<String, api.Message> _pendingChatListMessages =
       <String, api.Message>{};
   Timer? _chatListMessageBatchTimer;
-  static const Duration _chatListMessageBatchDelay = Duration(milliseconds: 80);
+  static const Duration _chatListMessageBatchDelay =
+      Duration(milliseconds: 180);
+  DateTime? _lastNotificationSoundAt;
+  static const Duration _notificationSoundCooldown =
+      Duration(milliseconds: 1500);
 
   /// 设置当前活跃聊天（进入聊天页面时调用）
   void setActiveChatId(String? chatId) {
@@ -648,8 +789,10 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     this._chatService,
     this._wsService,
     this._ref,
-    this._accountId,
-  ) : super(const ChatListState()) {
+    this._accountId, {
+    ChatTypingNotifier? typingNotifier,
+  })  : _typingNotifier = typingNotifier,
+        super(const ChatListState()) {
     if (_accountId.isNotEmpty) {
       _setupWebSocketHandlers();
       unawaited(_groupJoinMarkers.ensureLoaded());
@@ -1135,9 +1278,18 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     if (message.seq > current) {
       _pendingDeliverySeqByChat[message.chatId] = message.seq;
     }
+    final chat = _findChatById(message.chatId);
+    final isGroupOrChannel = chat != null && chat.type != ChatItemType.private;
+    // 群聊/频道消息流密集时合并窗口放大到 1.5s，避免高频 HTTP 送达回执风暴。
+    final delay = isGroupOrChannel
+        ? const Duration(milliseconds: 1500)
+        : const Duration(milliseconds: 400);
+    if (isGroupOrChannel && _deliveryReceiptTimer != null) {
+      return;
+    }
     _deliveryReceiptTimer?.cancel();
     _deliveryReceiptTimer = Timer(
-      const Duration(milliseconds: 400),
+      delay,
       () {
         _deliveryReceiptTimer = null;
         unawaited(_flushRealtimeDeliveries());
@@ -1185,6 +1337,13 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     _chatListMessageBatchTimer?.cancel();
     _chatListMessageBatchTimer = null;
     _pendingChatListMessages.clear();
+    _webChatListCacheTimer?.cancel();
+    _webChatListCacheTimer = null;
+    final pendingWebChats = _pendingWebChatListSnapshot;
+    _pendingWebChatListSnapshot = null;
+    if (pendingWebChats != null) {
+      unawaited(_flushChatListToWebCacheNow(pendingWebChats));
+    }
     if (_pendingDeliverySeqByChat.isNotEmpty) {
       unawaited(_flushRealtimeDeliveries());
     }
@@ -1400,35 +1559,42 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   }
 
   void _syncTypingDisplay(String chatId) {
+    final typingNotifier = _typingNotifier;
+    if (typingNotifier == null) return;
     final chat = _findChatById(chatId);
     if (chat == null) return;
 
-    final next = Map<String, String>.from(state.typingByChat);
     final typingUsers = _typingUsersByChat[chatId];
     if (typingUsers == null || typingUsers.isEmpty) {
-      next.remove(chatId);
-    } else if (chat.type == ChatItemType.private) {
-      next[chatId] = _chatProviderText(
-        zhCN: '正在输入...',
-        zhTW: '正在輸入...',
-        en: 'Typing...',
+      typingNotifier.setTypingText(chatId, null);
+      return;
+    }
+    if (chat.type == ChatItemType.private) {
+      typingNotifier.setTypingText(
+        chatId,
+        _chatProviderText(
+          zhCN: '正在输入...',
+          zhTW: '正在輸入...',
+          en: 'Typing...',
+        ),
       );
-    } else {
-      final latestName = typingUsers.values.isNotEmpty
-          ? typingUsers.values.last
-          : _chatProviderText(
-              zhCN: '有人',
-              zhTW: '有人',
-              en: 'Someone',
-            );
-      next[chatId] = _chatProviderText(
+      return;
+    }
+    final latestName = typingUsers.values.isNotEmpty
+        ? typingUsers.values.last
+        : _chatProviderText(
+            zhCN: '有人',
+            zhTW: '有人',
+            en: 'Someone',
+          );
+    typingNotifier.setTypingText(
+      chatId,
+      _chatProviderText(
         zhCN: '$latestName 正在输入...',
         zhTW: '$latestName 正在輸入...',
         en: '$latestName is typing...',
-      );
-    }
-
-    _safeSetState((s) => s.copyWith(typingByChat: next));
+      ),
+    );
   }
 
   void _clearTypingForChat(String chatId) {
@@ -1441,10 +1607,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
       _typingTimers.remove(key);
     }
 
-    if (state.typingByChat.containsKey(chatId)) {
-      final next = Map<String, String>.from(state.typingByChat)..remove(chatId);
-      _safeSetState((s) => s.copyWith(typingByChat: next));
-    }
+    _typingNotifier?.clearChatImmediately(chatId);
   }
 
   void _clearAllTyping() {
@@ -1453,7 +1616,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     }
     _typingTimers.clear();
     _typingUsersByChat.clear();
-    _safeSetState((s) => s.copyWith(typingByChat: const {}));
+    _typingNotifier?.clearAll();
   }
 
   /// 处理消息编辑 - 更新聊天列表最后消息预览
@@ -1829,31 +1992,47 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
       _updateChatsInCache(updates.values);
     }
 
-    for (final entry in notificationMessages.entries) {
-      final chat = updates[entry.key];
-      if (chat == null || chat.isMuted) continue;
-      final message = entry.value;
-      final preview = _previewForMessage(message);
-      final senderName = _normalizePreviewSenderName(message.senderName) ??
-          _chatProviderText(
-            zhCN: '未知',
-            zhTW: '未知',
-            en: 'Unknown',
+    if (notificationMessages.isNotEmpty) {
+      final totalUnread = _totalUnreadCount();
+      final now = DateTime.now();
+      final canPlaySoundThisBatch = _lastNotificationSoundAt == null ||
+          now.difference(_lastNotificationSoundAt!) >=
+              _notificationSoundCooldown;
+      var playedSoundInBatch = false;
+
+      for (final entry in notificationMessages.entries) {
+        final chat = updates[entry.key];
+        if (chat == null || chat.isMuted) continue;
+        final message = entry.value;
+        final isViewingChat = _activeChatId == message.chatId;
+        final preview = _previewForMessage(message);
+        final senderName = _normalizePreviewSenderName(message.senderName) ??
+            _chatProviderText(
+              zhCN: '未知',
+              zhTW: '未知',
+              en: 'Unknown',
+            );
+        if (!isViewingChat && canPlaySoundThisBatch && !playedSoundInBatch) {
+          _lastNotificationSoundAt = now;
+          playedSoundInBatch = true;
+          _playNotificationSound(chat.type);
+        }
+        _showAndroidMessageNotification(
+          chat: chat,
+          messageId: message.msgId,
+          senderName: senderName,
+          content: preview.$1,
+          unreadCount: totalUnread,
+          activeChatMatches: isViewingChat,
+        );
+        if (!isViewingChat) {
+          _showDesktopNotification(
+            chat: chat,
+            senderName: senderName,
+            content: preview.$1,
           );
-      _playNotificationSound(chat.type);
-      _showAndroidMessageNotification(
-        chat: chat,
-        messageId: message.msgId,
-        senderName: senderName,
-        content: preview.$1,
-        unreadCount: _totalUnreadCount(),
-        activeChatMatches: _activeChatId == message.chatId,
-      );
-      _showDesktopNotification(
-        chat: chat,
-        senderName: senderName,
-        content: preview.$1,
-      );
+        }
+      }
     }
 
     if (shouldRefreshMissingChat) {
@@ -1879,16 +2058,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     return _accountId.isEmpty ? null : _accountId;
   }
 
-  int _totalUnreadCount() {
-    var total = 0;
-    for (final chat in state.pinnedChats) {
-      total += chat.unreadCount;
-    }
-    for (final chat in state.regularChats) {
-      total += chat.unreadCount;
-    }
-    return total;
-  }
+  int _totalUnreadCount() => state.totalUnreadCount;
 
   List<String> _subscriptionChatIds(List<ChatItem> chats, {int? limit}) {
     if (chats.isEmpty) return const [];
@@ -2409,7 +2579,24 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     }
   }
 
+  Timer? _webChatListCacheTimer;
+  List<ChatItem>? _pendingWebChatListSnapshot;
+
   Future<void> _saveChatListToWebCache(List<ChatItem> chats) async {
+    if (_chatListWebCacheKey == null) return;
+    _pendingWebChatListSnapshot = List<ChatItem>.from(chats);
+    _webChatListCacheTimer?.cancel();
+    _webChatListCacheTimer = Timer(const Duration(milliseconds: 600), () {
+      _webChatListCacheTimer = null;
+      final snapshot = _pendingWebChatListSnapshot;
+      _pendingWebChatListSnapshot = null;
+      if (snapshot != null) {
+        unawaited(_flushChatListToWebCacheNow(snapshot));
+      }
+    });
+  }
+
+  Future<void> _flushChatListToWebCacheNow(List<ChatItem> chats) async {
     final key = _chatListWebCacheKey;
     if (key == null) return;
 
@@ -3200,10 +3387,10 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
         if (_isDisposed) break;
         try {
           final last = await IsarService.instance.isar.messageModels
+              .where(sort: Sort.desc)
+              .chatIdEqualToAnySeq(chat.id)
               .filter()
               .accountIdEqualTo(uid)
-              .chatIdEqualTo(chat.id)
-              .sortBySeqDesc()
               .findFirst();
           final maxSeq = last?.seq ?? 0;
           if (chat.id == _activeChatId) continue;
@@ -3538,15 +3725,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   }
 
   /// 根据ID查找聊天
-  ChatItem? _findChatById(String id) {
-    for (final chat in state.pinnedChats) {
-      if (chat.id == id) return chat;
-    }
-    for (final chat in state.regularChats) {
-      if (chat.id == id) return chat;
-    }
-    return null;
-  }
+  ChatItem? _findChatById(String id) => state.findChatById(id);
 
   /// 根据ID获取聊天
   ChatItem? getChatById(String id) => _findChatById(id);
@@ -3629,9 +3808,10 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
       try {
         await IsarService.instance.isar.writeTxn(() async {
           await IsarService.instance.isar.messageModels
+              .where()
+              .chatIdEqualToAnyCreatedAt(normalizedId)
               .filter()
               .accountIdEqualTo(accountId)
-              .chatIdEqualTo(normalizedId)
               .deleteAll();
         });
       } catch (e) {
@@ -3951,16 +4131,16 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
         await IsarService.instance.isar.writeTxn(() async {
           // 删除该聊天的所有消息
           await IsarService.instance.isar.messageModels
+              .where()
+              .chatIdEqualToAnyCreatedAt(chatId)
               .filter()
               .accountIdEqualTo(accountId)
-              .chatIdEqualTo(chatId)
               .deleteAll();
           // 删除该聊天记录
-          await IsarService.instance.isar.chatModels
-              .filter()
-              .accountIdEqualTo(accountId)
-              .idEqualTo(chatId)
-              .deleteAll();
+          await IsarService.instance.isar.chatModels.deleteByAccountIdId(
+            accountId,
+            chatId,
+          );
         });
         debugPrint('[ChatProvider] 已清空聊天 $chatId 的本地记录');
       } catch (e) {

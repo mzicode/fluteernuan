@@ -757,16 +757,7 @@ class _HomeDesktopPageState extends ConsumerState<HomeDesktopPage> {
 
   int _getUnreadChatCount() {
     final chatUnread = ref.watch(
-      chatListProvider.select((state) {
-        var total = 0;
-        for (final chat in state.pinnedChats) {
-          if (chat.unreadCount > 0) total += chat.unreadCount;
-        }
-        for (final chat in state.regularChats) {
-          if (chat.unreadCount > 0) total += chat.unreadCount;
-        }
-        return total;
-      }),
+      chatListProvider.select((state) => state.totalUnreadCount),
     );
     return chatUnread + ref.watch(pendingFriendRequestCountProvider);
   }

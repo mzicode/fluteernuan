@@ -845,9 +845,7 @@ class _ChatPageState extends ConsumerState<ChatPage>
                             child: Consumer(
                               builder: (context, ref, _) {
                                 final typingText = ref.watch(
-                                  chatListProvider.select(
-                                    (s) => s.typingByChat[chat.id],
-                                  ),
+                                  chatTypingTextProvider(chat.id),
                                 );
                                 return _buildEditableChatItem(
                                   chat,
@@ -876,9 +874,7 @@ class _ChatPageState extends ConsumerState<ChatPage>
                           child: Consumer(
                             builder: (context, ref, _) {
                               final typingText = ref.watch(
-                                chatListProvider.select(
-                                  (s) => s.typingByChat[chat.id],
-                                ),
+                                chatTypingTextProvider(chat.id),
                               );
                               final isChatActive = widget.isDesktopSidebar
                                   ? ref.watch(selectedChatIdProvider) == chat.id
@@ -1624,12 +1620,19 @@ class _ChatPageState extends ConsumerState<ChatPage>
   /// 编辑模式底部操作栏（毛玻璃按钮）
   Widget _buildEditBottomBar(bool isDark, AppLocalizations l10n) {
     final hasSelection = _selectedChatIds.isNotEmpty;
-    final chatState = ref.watch(chatListProvider);
-    final allChats = _getChatList(chatState);
-    final selectedChats =
-        allChats.where((chat) => _selectedChatIds.contains(chat.id)).toList();
-    final shouldMarkUnread = selectedChats.isNotEmpty &&
-        selectedChats.every((chat) => chat.unreadCount == 0);
+    final shouldMarkUnread = hasSelection &&
+        ref.watch(
+          chatListProvider.select((state) {
+            var matched = 0;
+            for (final id in _selectedChatIds) {
+              final chat = state.findChatById(id);
+              if (chat == null) continue;
+              matched++;
+              if (chat.unreadCount > 0) return false;
+            }
+            return matched > 0;
+          }),
+        );
 
     return Container(
       padding: EdgeInsets.only(

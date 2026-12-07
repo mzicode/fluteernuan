@@ -5,10 +5,7 @@ part of 'chat_detail_page.dart';
 // 关键声明：chat detail chat metadata 是页面入口，负责组装局部状态、监听用户操作并把副作用交给 Provider/Service。
 extension _ChatDetailChatMetadata on _ChatDetailPageState {
   ChatItem? _findCurrentChatItem(ChatListState chatListState) {
-    for (final chat in chatListState.allChats) {
-      if (chat.id == widget.chatId) return chat;
-    }
-    return null;
+    return chatListState.findChatById(widget.chatId);
   }
 
   ContactItem? _findPrivateContact(
@@ -57,6 +54,9 @@ extension _ChatDetailChatMetadata on _ChatDetailPageState {
   }
 
   Map<String, String> _buildContactDisplayNameMap(List<ContactItem> contacts) {
+    if (identical(contacts, _cachedContactsRef)) {
+      return _cachedContactDisplayNames;
+    }
     final result = <String, String>{};
     for (final contact in contacts) {
       final name = contact.name.trim();
@@ -65,6 +65,8 @@ extension _ChatDetailChatMetadata on _ChatDetailPageState {
       final uuid = contact.uuid;
       if (uuid != null && uuid.isNotEmpty) result[uuid] = name;
     }
+    _cachedContactsRef = contacts;
+    _cachedContactDisplayNames = result;
     return result;
   }
 

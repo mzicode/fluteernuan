@@ -856,8 +856,26 @@ class _ContactChatDirectoryPageState
         isDark ? AppColors.darkBackground : const Color(0xFFF5F5F5);
     final rowBackground = AppColors.cardFor(context);
     final dividerColor = AppColors.dividerFor(context);
+    ref.watch(
+      chatListProvider.select(
+        (state) => Object.hashAll(
+          state.allChats
+              .where((chat) => chat.type == widget.type)
+              .map(
+                (chat) => Object.hash(
+                  chat.id,
+                  chat.name,
+                  chat.avatar,
+                  chat.username,
+                  chat.memberCount,
+                  chat.lastMessage,
+                ),
+              ),
+        ),
+      ),
+    );
     final chats = ref
-        .watch(chatListProvider)
+        .read(chatListProvider)
         .allChats
         .where((chat) => chat.type == widget.type)
         .where((chat) => contactChatDirectoryMatchesSearch(chat, _query))

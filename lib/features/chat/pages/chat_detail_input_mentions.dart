@@ -44,7 +44,7 @@ extension _ChatDetailInputMentions on _ChatDetailPageState {
     });
   }
 
-  /// 检测光标前是否有未完成的 @mention 模式
+  /// 检测光标前是否有未完成的 @mention 模式（仅驱动局部 ValueNotifier，不触发整页 setState）
   void _detectMentionQuery() {
     final text = _inputController.text;
     final cursor = _inputController.selection.baseOffset;
@@ -54,39 +54,34 @@ extension _ChatDetailInputMentions on _ChatDetailPageState {
     final lastAt = textBeforeCursor.lastIndexOf('@');
 
     if (lastAt < 0) {
-      if (_mentionQuery != null)
-        _updateState(() {
-          _mentionQuery = null;
-          _atSignIndex = -1;
-        });
+      if (_mentionQuery != null) {
+        _atSignIndex = -1;
+        _mentionQuery = null;
+      }
       return;
     }
 
     // @ 后到光标之间不含空格才视为正在输入 mention
     final afterAt = textBeforeCursor.substring(lastAt + 1);
     if (afterAt.contains(' ') || afterAt.contains('\n')) {
-      if (_mentionQuery != null)
-        _updateState(() {
-          _mentionQuery = null;
-          _atSignIndex = -1;
-        });
+      if (_mentionQuery != null) {
+        _atSignIndex = -1;
+        _mentionQuery = null;
+      }
       return;
     }
 
     // 限制搜索词长度
     if (afterAt.length > 30) {
-      if (_mentionQuery != null)
-        _updateState(() {
-          _mentionQuery = null;
-          _atSignIndex = -1;
-        });
+      if (_mentionQuery != null) {
+        _atSignIndex = -1;
+        _mentionQuery = null;
+      }
       return;
     }
 
-    _updateState(() {
-      _atSignIndex = lastAt;
-      _mentionQuery = afterAt;
-    });
+    _atSignIndex = lastAt;
+    _mentionQuery = afterAt;
   }
 
   /// 插入 @ 提及并记录用户 ID
@@ -110,10 +105,8 @@ extension _ChatDetailInputMentions on _ChatDetailPageState {
       _pendingMentionIds.add(member.userId);
     }
 
-    _updateState(() {
-      _mentionQuery = null;
-      _atSignIndex = -1;
-    });
+    _atSignIndex = -1;
+    _mentionQuery = null;
 
     _inputFocusNode.requestFocus();
   }
@@ -139,30 +132,67 @@ extension _ChatDetailInputMentions on _ChatDetailPageState {
     if (!_pendingMentionIds.contains('__all__')) {
       _pendingMentionIds.add('__all__');
     }
-    _updateState(() {
-      _mentionQuery = null;
-      _atSignIndex = -1;
-    });
+    _atSignIndex = -1;
+    _mentionQuery = null;
     _inputFocusNode.requestFocus();
   }
 
   /// 发送消息时停止 typing 状态
 
-  Widget _buildMentionPicker(bool isDark) {
-    final query = _mentionQuery ?? '';
-    final normalizedQuery = query.trim();
-    final membersAsync = normalizedQuery.isEmpty
-        ? ref.watch(chatMemberPreviewProvider(widget.chatId))
-        : ref.watch(
-            chatMemberSearchProvider(
-              (chatId: widget.chatId, keyword: normalizedQuery),
-            ),
-          );
+  Widget _buildMentionPicker(
+    WidgetRef watchRef,
+    bool isDark, {
+    required String query,
+  }) {
+    final previewAsync = watchRef.watch(
+      chatMemberPreviewProvider(widget.chatId),
+    );
+    final detail = watchRef.watch(chatDetailProvider(widget.chatId)).valueOrNull;
+    return ValueListenableBuilder<String>(
+      valueListenable: _debouncedMentionSearchNotifier,
+      builder: (context, debouncedKeyword, _) {
+        return Consumer(
+          builder: (context, searchRef, _) {
+            final normalizedImmediate = query.trim();
+            final effectiveSearchKeyword = normalizedImmediate.isEmpty
+                ? ''
+                : debouncedKeyword.trim();
+            final membersAsync = effectiveSearchKeyword.isEmpty
+                ? previewAsync
+                : searchRef.watch(
+                    chatMemberSearchProvider(
+                      (
+                        chatId: widget.chatId,
+                        keyword: effectiveSearchKeyword,
+                      ),
+                    ),
+                  );
+            // 搜索防抖等待或请求加载期间，先用本地已缓存的预览成员即时过滤，避免闪烁与高频请求风暴
+            final effectiveMembersAsync =
+                (membersAsync.isLoading && previewAsync.hasValue)
+                    ? previewAsync
+                    : membersAsync;
+            return _buildMentionPickerFromMembers(
+              effectiveMembersAsync,
+              detail: detail,
+              query: query,
+              isDark: isDark,
+            );
+          },
+        );
+      },
+    );
+  }
 
+  Widget _buildMentionPickerFromMembers(
+    AsyncValue<List<api.ChatMember>> membersAsync, {
+    required api.Chat? detail,
+    required String query,
+    required bool isDark,
+  }) {
     return membersAsync.when(
       data: (members) {
         final currentUserId = ref.read(authServiceProvider).user?.uuid;
-        final detail = ref.watch(chatDetailProvider(widget.chatId)).valueOrNull;
         final normalizedQuery = query.trim().toLowerCase();
         final canMentionAll = detail != null &&
             detail.status != 2 &&

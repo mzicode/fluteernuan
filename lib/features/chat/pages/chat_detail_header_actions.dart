@@ -27,13 +27,48 @@ extension _ChatDetailHeaderActions on _ChatDetailPageState {
     return candidate;
   }
 
-  // 流程逻辑：`_buildTopBar` 根据输入状态生成页面片段或触发回调，交互副作用由页面状态边界统一处理。
+  // 流程逻辑：`_buildTopBar` 使用独立 Consumer + RepaintBoundary 隔离重绘，仅订阅顶栏展示字段，避免消息收发触发顶栏或整页重建。
   Widget _buildTopBar(bool isDark) {
-    final chatDetailAsync = ref.watch(chatDetailProvider(widget.chatId));
-    final contacts = ref.watch(contactListProvider);
-    final chatListState = ref.watch(chatListProvider);
-    final officialChats = ref.watch(officialChatsProvider).valueOrNull ?? {};
-    final listChat = this._findCurrentChatItem(chatListState);
+    return RepaintBoundary(
+      child: Consumer(
+        builder: (context, watchRef, _) {
+          return _buildTopBarContent(watchRef, isDark);
+        },
+      ),
+    );
+  }
+
+  Widget _buildTopBarContent(WidgetRef watchRef, bool isDark) {
+    final chatDetailAsync = watchRef.watch(chatDetailProvider(widget.chatId));
+    final contacts = widget.chatType == ChatType.private
+        ? watchRef.watch(contactListProvider)
+        : const <ContactItem>[];
+    final headerChatMeta = watchRef.watch(
+      chatListProvider.select((state) {
+        final item = state.findChatById(widget.chatId);
+        if (item == null) return null;
+        return (
+          id: item.id,
+          name: item.name,
+          avatar: item.avatar,
+          targetUserUuid: item.targetUserUuid,
+          targetUserId: item.targetUserId,
+          nicknameColor: item.nicknameColor,
+          emojiAvatar: item.emojiAvatar,
+          isOnline: item.isOnline,
+          vipVisible: item.vipVisible,
+          vipLevel: item.vipLevel,
+          vipBadge: item.vipBadge,
+          vipBadgeIcon: item.vipBadgeIcon,
+        );
+      }),
+    );
+    final officialChats = widget.chatType != ChatType.private
+        ? (watchRef.watch(officialChatsProvider).valueOrNull ?? {})
+        : const <String>{};
+    final listChat = headerChatMeta == null
+        ? null
+        : watchRef.read(chatListProvider).findChatById(widget.chatId);
     final detailChat = chatDetailAsync.valueOrNull;
     final privateContact =
         this._findPrivateContact(contacts, detailChat, listChat);
@@ -136,7 +171,7 @@ extension _ChatDetailHeaderActions on _ChatDetailPageState {
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: Row(
           children: [
-            _buildBackButton(ref),
+            _buildBackButton(watchRef),
             Expanded(
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
@@ -259,64 +294,70 @@ extension _ChatDetailHeaderActions on _ChatDetailPageState {
       fontStyle: FontStyle.italic,
     );
 
-    // 如果有人正在输入，优先显示
-    if (_typingUsers.isNotEmpty) {
-      final typingText = widget.chatType == ChatType.private
-          ? l10n.typing
-          : '${_typingUsers.values.last} ${l10n.typing}';
-      return Text(typingText, style: typingStyle);
-    }
+    return ValueListenableBuilder<String?>(
+      valueListenable: _typingSubtitleNotifier,
+      builder: (context, typingWho, _) {
+        // 如果有人正在输入，优先显示（仅重绘副标题 Text，不触发顶栏或整页重建）
+        if (typingWho != null) {
+          final typingText = widget.chatType == ChatType.private ||
+                  typingWho.isEmpty
+              ? l10n.typing
+              : '$typingWho ${l10n.typing}';
+          return Text(typingText, style: typingStyle);
+        }
 
-    switch (widget.chatType) {
-      case ChatType.private:
-        // 私聊显示在线状态
-        return chatDetailAsync.when(
-          data: (chat) {
-            final isOnline = (chat?.onlineCount ?? 0) > 0 ||
-                (listChat?.isOnline ?? false) ||
-                (privateContact?.isOnline ?? false);
-            return Text(
-              isOnline ? l10n.online : l10n.offline,
-              style: isOnline ? onlineStyle : defaultStyle,
+        switch (widget.chatType) {
+          case ChatType.private:
+            // 私聊显示在线状态
+            return chatDetailAsync.when(
+              data: (chat) {
+                final isOnline = (chat?.onlineCount ?? 0) > 0 ||
+                    (listChat?.isOnline ?? false) ||
+                    (privateContact?.isOnline ?? false);
+                return Text(
+                  isOnline ? l10n.online : l10n.offline,
+                  style: isOnline ? onlineStyle : defaultStyle,
+                );
+              },
+              loading: () => Text('...', style: defaultStyle),
+              error: (_, __) => const SizedBox.shrink(),
             );
-          },
-          loading: () => Text('...', style: defaultStyle),
-          error: (_, __) => const SizedBox.shrink(),
-        );
-      case ChatType.group:
-        return chatDetailAsync.when(
-          data: (chat) {
-            if (chat != null) {
-              return Text.rich(
-                TextSpan(
-                  children: [
+          case ChatType.group:
+            return chatDetailAsync.when(
+              data: (chat) {
+                if (chat != null) {
+                  return Text.rich(
                     TextSpan(
-                      text: '${chat.memberCount} ${l10n.members}',
-                      style: defaultStyle,
+                      children: [
+                        TextSpan(
+                          text: '${chat.memberCount} ${l10n.members}',
+                          style: defaultStyle,
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              );
-            }
-            return const SizedBox.shrink();
-          },
-          loading: () => Text(l10n.loading, style: defaultStyle),
-          error: (_, __) => const SizedBox.shrink(),
-        );
-      case ChatType.channel:
-        return chatDetailAsync.when(
-          data: (chat) {
-            if (chat != null) {
-              final count = chat.memberCount;
-              final text = '$count ${l10n.get('subscribers')}';
-              return Text(text, style: defaultStyle);
-            }
-            return const SizedBox.shrink();
-          },
-          loading: () => Text(l10n.loading, style: defaultStyle),
-          error: (_, __) => const SizedBox.shrink(),
-        );
-    }
+                  );
+                }
+                return const SizedBox.shrink();
+              },
+              loading: () => Text(l10n.loading, style: defaultStyle),
+              error: (_, __) => const SizedBox.shrink(),
+            );
+          case ChatType.channel:
+            return chatDetailAsync.when(
+              data: (chat) {
+                if (chat != null) {
+                  final count = chat.memberCount;
+                  final text = '$count ${l10n.get('subscribers')}';
+                  return Text(text, style: defaultStyle);
+                }
+                return const SizedBox.shrink();
+              },
+              loading: () => Text(l10n.loading, style: defaultStyle),
+              error: (_, __) => const SizedBox.shrink(),
+            );
+        }
+      },
+    );
   }
 
   Widget _buildBackButton(WidgetRef ref) {
@@ -343,15 +384,12 @@ extension _ChatDetailHeaderActions on _ChatDetailPageState {
       return const SizedBox(width: 12);
     }
 
-    // 使用 select 只监听未读数变化，避免整个 chatState 变化时重建
+    // 使用 O(1) 缓存计算其他会话未读总数，避免遍历全部会话列表
     final unreadCount = ref.watch(
       chatListProvider.select((state) {
-        return state.pinnedChats
-                .where((c) => c.id != widget.chatId && c.unreadCount > 0)
-                .fold<int>(0, (sum, c) => sum + c.unreadCount) +
-            state.regularChats
-                .where((c) => c.id != widget.chatId && c.unreadCount > 0)
-                .fold<int>(0, (sum, c) => sum + c.unreadCount);
+        final selfUnread = state.findChatById(widget.chatId)?.unreadCount ?? 0;
+        final othersUnread = state.totalUnreadCount - selfUnread;
+        return othersUnread > 0 ? othersUnread : 0;
       }),
     );
 

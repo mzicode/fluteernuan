@@ -1,5 +1,6 @@
 // 文件用途：封装 ChatType 对应的后端 API 请求、响应模型与错误处理。
 // 核心逻辑：封装会话、消息、媒体和成员相关 API，负责请求参数编码、分页结果转换以及端到端加密载荷的收发。
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1215,13 +1216,57 @@ class ReplyInfo {
 /// 会话 HTTP 边界：负责协议模型转换、加解密策略和服务端确认，不持有页面可见状态。
 class ChatService {
   static const int localRejectedCode = 460;
+  static const int _maxDecryptCacheEntries = 256;
 
   final ApiClient _api;
   final WebSocketService _ws;
   final E2EEService _e2ee;
   final SystemSettingsService _systemSettings;
+  final LinkedHashMap<String, E2EEDecryptResult> _decryptedPayloadCache =
+      LinkedHashMap<String, E2EEDecryptResult>();
+  final Map<String, Future<E2EEDecryptResult?>> _inFlightDecrypts =
+      <String, Future<E2EEDecryptResult?>>{};
 
   ChatService(this._api, this._ws, this._e2ee, this._systemSettings);
+
+  Future<E2EEDecryptResult?> _decryptRawPayloadDeduped(
+    Map<String, dynamic> e2eeMap,
+  ) async {
+    final ciphertext = e2eeMap['ciphertext']?.toString() ?? '';
+    final mac = e2eeMap['mac']?.toString() ?? '';
+    final cacheKey =
+        (ciphertext.isNotEmpty && mac.isNotEmpty) ? '$ciphertext|$mac' : '';
+    if (cacheKey.isNotEmpty) {
+      final cached = _decryptedPayloadCache.remove(cacheKey);
+      if (cached != null) {
+        _decryptedPayloadCache[cacheKey] = cached;
+        return cached;
+      }
+      final existingFuture = _inFlightDecrypts[cacheKey];
+      if (existingFuture != null) {
+        return existingFuture;
+      }
+    }
+
+    final future = _e2ee.decryptRawPayload(e2eeMap);
+    if (cacheKey.isNotEmpty) {
+      _inFlightDecrypts[cacheKey] = future;
+    }
+    try {
+      final result = await future;
+      if (result != null && cacheKey.isNotEmpty) {
+        _decryptedPayloadCache[cacheKey] = result;
+        while (_decryptedPayloadCache.length > _maxDecryptCacheEntries) {
+          _decryptedPayloadCache.remove(_decryptedPayloadCache.keys.first);
+        }
+      }
+      return result;
+    } finally {
+      if (cacheKey.isNotEmpty) {
+        _inFlightDecrypts.remove(cacheKey);
+      }
+    }
+  }
 
   /// 将 HTTP 和 WebSocket 的原始消息统一转换为领域模型。
   ///
@@ -1234,8 +1279,8 @@ class ChatService {
     }
 
     try {
-      final decryptResult = await _e2ee.decryptPayload(
-        E2EEPayload.fromJson(Map<String, dynamic>.from(e2eeRaw)),
+      final decryptResult = await _decryptRawPayloadDeduped(
+        Map<String, dynamic>.from(e2eeRaw),
       );
       if (decryptResult != null) {
         normalized['content'] = decryptResult.content;
@@ -1264,12 +1309,21 @@ class ChatService {
   }
 
   Future<List<Message>> _parseMessageList(List<dynamic> rawList) async {
-    final result = <Message>[];
+    final maps = <Map<String, dynamic>>[];
+    var hasEncrypted = false;
     for (final item in rawList) {
       if (item is! Map) continue;
-      result.add(await parseIncomingMessage(Map<String, dynamic>.from(item)));
+      final map = Map<String, dynamic>.from(item);
+      if (map['e2ee'] is Map) {
+        hasEncrypted = true;
+      }
+      maps.add(map);
     }
-    return result;
+    if (maps.isEmpty) return const [];
+    if (!hasEncrypted) {
+      return maps.map(Message.fromJson).toList();
+    }
+    return Future.wait(maps.map(parseIncomingMessage));
   }
 
   String _encryptedPlaceholder(int type) {

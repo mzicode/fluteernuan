@@ -19,8 +19,9 @@ class MessageModel {
   @Index()
   late String id;
 
-  /// 所属聊天 ID（复合索引加速按聊天+时间查询）
+  /// 所属聊天 ID（复合索引加速按聊天+时间 / 按聊天+序列号查询）
   @Index(composite: [CompositeIndex('createdAt')])
+  @Index(composite: [CompositeIndex('seq')])
   late String chatId;
 
   /// 发送者 ID

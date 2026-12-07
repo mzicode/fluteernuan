@@ -5,104 +5,31 @@ part of 'message_bubble.dart';
 final RegExp _mentionRegex = RegExp(r'@[A-Za-z0-9_]{3,32}');
 final RegExp _mentionWordCharRegex = RegExp(r'[A-Za-z0-9_]');
 
+bool _isValidMessageMentionMatch(String text, RegExpMatch match) {
+  final start = match.start;
+  final end = match.end;
+  if (start > 0 && _mentionWordCharRegex.hasMatch(text[start - 1])) {
+    return false;
+  }
+  if (end < text.length && _mentionWordCharRegex.hasMatch(text[end])) {
+    return false;
+  }
+  return true;
+}
+
+void _openMessageMentionSearch(BuildContext context, String mention) {
+  final query = Uri.encodeQueryComponent(mention);
+  context.push('/search-users?query=$query');
+}
+
 // 关键声明：message bubble text 只负责将输入状态渲染为界面，并通过回调把交互结果交还页面或状态层。
 extension _MessageBubbleText on MessageBubble {
   // 流程逻辑：`_containsMention` 根据输入状态生成组件 UI，并通过回调向上层报告交互结果，不在构建阶段直接修改全局状态。
   bool _containsMention(String text) {
     for (final match in _mentionRegex.allMatches(text)) {
-      if (_isValidMentionMatch(text, match)) return true;
+      if (_isValidMessageMentionMatch(text, match)) return true;
     }
     return false;
-  }
-
-  bool _isValidMentionMatch(String text, RegExpMatch match) {
-    final start = match.start;
-    final end = match.end;
-    if (start > 0 && _mentionWordCharRegex.hasMatch(text[start - 1])) {
-      return false;
-    }
-    if (end < text.length && _mentionWordCharRegex.hasMatch(text[end])) {
-      return false;
-    }
-    return true;
-  }
-
-  void _openMentionSearch(BuildContext context, String mention) {
-    final query = Uri.encodeQueryComponent(mention);
-    context.push('/search-users?query=$query');
-  }
-
-  List<InlineSpan> _buildInteractiveTextSpans(
-    BuildContext context,
-    String text,
-    TextStyle defaultStyle,
-  ) {
-    final spans = <InlineSpan>[];
-    final mentionStyle = defaultStyle.copyWith(
-      color: AppColors.primaryFor(context),
-      fontWeight: FontWeight.w600,
-    );
-    final linkStyle = defaultStyle.copyWith(
-      color: Colors.blue,
-      decoration: TextDecoration.underline,
-      decorationColor: Colors.blue,
-    );
-
-    var cursor = 0;
-    while (cursor < text.length) {
-      final nextLink = LinkUtils.urlRegex
-          .allMatches(text, cursor)
-          .cast<RegExpMatch?>()
-          .firstWhere((match) => match != null, orElse: () => null);
-      final nextMention = _mentionRegex
-          .allMatches(text, cursor)
-          .where((match) => _isValidMentionMatch(text, match))
-          .cast<RegExpMatch?>()
-          .firstWhere((match) => match != null, orElse: () => null);
-
-      RegExpMatch? next;
-      var isLink = false;
-      if (nextLink != null &&
-          (nextMention == null || nextLink.start <= nextMention.start)) {
-        next = nextLink;
-        isLink = true;
-      } else {
-        next = nextMention;
-      }
-
-      if (next == null) {
-        spans.add(TextSpan(text: text.substring(cursor), style: defaultStyle));
-        break;
-      }
-
-      if (next.start > cursor) {
-        spans.add(
-          TextSpan(
-            text: text.substring(cursor, next.start),
-            style: defaultStyle,
-          ),
-        );
-      }
-
-      final matchedText = next.group(0)!;
-      spans.add(
-        TextSpan(
-          text: matchedText,
-          style: isLink ? linkStyle : mentionStyle,
-          recognizer: TapGestureRecognizer()
-            ..onTap = () {
-              if (isLink) {
-                LinkUtils.openLink(context, matchedText);
-              } else {
-                _openMentionSearch(context, matchedText);
-              }
-            },
-        ),
-      );
-      cursor = next.end;
-    }
-
-    return spans;
   }
 
   Widget _buildTextBubble(
@@ -361,84 +288,20 @@ extension _MessageBubbleText on MessageBubble {
     );
     final hasInteractiveText =
         LinkUtils.containsLink(content) || _containsMention(content);
+    final mightHaveAnimatedEmoji =
+        content.length >= 2 && _mightContainAnimatedEmoji(content);
 
-    if (content.length < 2 || !_mightContainAnimatedEmoji(content)) {
-      if (hasInteractiveText) {
-        return RichText(
-          text: TextSpan(
-            children: _buildInteractiveTextSpans(
-              context,
-              content,
-              defaultStyle,
-            ),
-          ),
-        );
-      }
+    if (!mightHaveAnimatedEmoji && !hasInteractiveText) {
       return Text(content, style: defaultStyle);
     }
 
-    final spans = <InlineSpan>[];
-    int currentIndex = 0;
-    final chars = content.characters.toList();
-    bool hasAnimatedEmoji = false;
-
-    for (int i = 0; i < chars.length; i++) {
-      final char = chars[i];
-      final animated = EmojiAnimations.findByEmoji(char);
-
-      if (animated != null) {
-        hasAnimatedEmoji = true;
-        if (currentIndex < i) {
-          spans.addAll(
-            _buildInteractiveTextSpans(
-              context,
-              chars.sublist(currentIndex, i).join(),
-              defaultStyle,
-            ),
-          );
-        }
-        spans.add(
-          WidgetSpan(
-            alignment: PlaceholderAlignment.middle,
-            child: VisibleLottie(
-              path: animated.path,
-              width: 24,
-              height: 24,
-              fit: BoxFit.contain,
-              repeat: true,
-            ),
-          ),
-        );
-        currentIndex = i + 1;
-      }
-    }
-
-    if (!hasAnimatedEmoji) {
-      if (hasInteractiveText) {
-        return RichText(
-          text: TextSpan(
-            children: _buildInteractiveTextSpans(
-              context,
-              content,
-              defaultStyle,
-            ),
-          ),
-        );
-      }
-      return Text(content, style: defaultStyle);
-    }
-
-    if (currentIndex < chars.length) {
-      spans.addAll(
-        _buildInteractiveTextSpans(
-          context,
-          chars.sublist(currentIndex).join(),
-          defaultStyle,
-        ),
-      );
-    }
-
-    return Text.rich(TextSpan(children: spans));
+    return _InteractiveMessageRichText(
+      content: content,
+      defaultStyle: defaultStyle,
+      mentionColor: AppColors.primaryFor(context),
+      checkAnimatedEmoji: mightHaveAnimatedEmoji,
+      hasInteractiveText: hasInteractiveText,
+    );
   }
 
   bool _mightContainAnimatedEmoji(String text) {
@@ -452,6 +315,214 @@ extension _MessageBubbleText on MessageBubble {
       }
     }
     return false;
+  }
+}
+
+class _InteractiveMessageRichText extends StatefulWidget {
+  final String content;
+  final TextStyle defaultStyle;
+  final Color mentionColor;
+  final bool checkAnimatedEmoji;
+  final bool hasInteractiveText;
+
+  const _InteractiveMessageRichText({
+    required this.content,
+    required this.defaultStyle,
+    required this.mentionColor,
+    required this.checkAnimatedEmoji,
+    required this.hasInteractiveText,
+  });
+
+  @override
+  State<_InteractiveMessageRichText> createState() =>
+      _InteractiveMessageRichTextState();
+}
+
+class _InteractiveMessageRichTextState
+    extends State<_InteractiveMessageRichText> {
+  final List<TapGestureRecognizer> _recognizers = [];
+  List<InlineSpan> _spans = const [];
+  bool _hasAnimatedEmoji = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuildSpans();
+  }
+
+  @override
+  void didUpdateWidget(covariant _InteractiveMessageRichText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.content != widget.content ||
+        oldWidget.defaultStyle != widget.defaultStyle ||
+        oldWidget.mentionColor != widget.mentionColor ||
+        oldWidget.checkAnimatedEmoji != widget.checkAnimatedEmoji ||
+        oldWidget.hasInteractiveText != widget.hasInteractiveText) {
+      _rebuildSpans();
+    }
+  }
+
+  void _disposeRecognizers() {
+    for (final recognizer in _recognizers) {
+      recognizer.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
+  void _rebuildSpans() {
+    _disposeRecognizers();
+    final content = widget.content;
+    final defaultStyle = widget.defaultStyle;
+    var hasAnimatedEmoji = false;
+    final spans = <InlineSpan>[];
+
+    if (widget.checkAnimatedEmoji) {
+      final chars = content.characters.toList();
+      var currentIndex = 0;
+      for (var i = 0; i < chars.length; i++) {
+        final animated = EmojiAnimations.findByEmoji(chars[i]);
+        if (animated != null) {
+          hasAnimatedEmoji = true;
+          if (currentIndex < i) {
+            final segment = chars.sublist(currentIndex, i).join();
+            spans.addAll(_parseSegmentSpans(segment, defaultStyle));
+          }
+          spans.add(
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: VisibleLottie(
+                path: animated.path,
+                width: 24,
+                height: 24,
+                fit: BoxFit.contain,
+                repeat: true,
+              ),
+            ),
+          );
+          currentIndex = i + 1;
+        }
+      }
+      if (hasAnimatedEmoji && currentIndex < chars.length) {
+        spans.addAll(
+          _parseSegmentSpans(chars.sublist(currentIndex).join(), defaultStyle),
+        );
+      }
+    }
+
+    if (!hasAnimatedEmoji) {
+      spans.addAll(_parseSegmentSpans(content, defaultStyle));
+    }
+
+    _hasAnimatedEmoji = hasAnimatedEmoji;
+    _spans = spans;
+  }
+
+  List<InlineSpan> _parseSegmentSpans(String text, TextStyle defaultStyle) {
+    if (!widget.hasInteractiveText || text.isEmpty) {
+      return [TextSpan(text: text, style: defaultStyle)];
+    }
+
+    final mentionStyle = defaultStyle.copyWith(
+      color: widget.mentionColor,
+      fontWeight: FontWeight.w600,
+    );
+    final linkStyle = defaultStyle.copyWith(
+      color: Colors.blue,
+      decoration: TextDecoration.underline,
+      decorationColor: Colors.blue,
+    );
+
+    final linkMatches = LinkUtils.urlRegex.allMatches(text).toList();
+    final mentionMatches = _mentionRegex
+        .allMatches(text)
+        .where((match) => _isValidMessageMentionMatch(text, match))
+        .toList();
+
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    var linkIdx = 0;
+    var mentionIdx = 0;
+
+    while (cursor < text.length) {
+      while (linkIdx < linkMatches.length &&
+          linkMatches[linkIdx].start < cursor) {
+        linkIdx++;
+      }
+      while (mentionIdx < mentionMatches.length &&
+          mentionMatches[mentionIdx].start < cursor) {
+        mentionIdx++;
+      }
+
+      final nextLink = linkIdx < linkMatches.length ? linkMatches[linkIdx] : null;
+      final nextMention = mentionIdx < mentionMatches.length
+          ? mentionMatches[mentionIdx]
+          : null;
+
+      RegExpMatch? next;
+      var isLink = false;
+      if (nextLink != null &&
+          (nextMention == null || nextLink.start <= nextMention.start)) {
+        next = nextLink;
+        isLink = true;
+        linkIdx++;
+      } else if (nextMention != null) {
+        next = nextMention;
+        mentionIdx++;
+      }
+
+      if (next == null) {
+        spans.add(TextSpan(text: text.substring(cursor), style: defaultStyle));
+        break;
+      }
+
+      if (next.start > cursor) {
+        spans.add(
+          TextSpan(
+            text: text.substring(cursor, next.start),
+            style: defaultStyle,
+          ),
+        );
+      }
+
+      final matchedText = next.group(0)!;
+      final recognizer = TapGestureRecognizer()
+        ..onTap = () {
+          if (!mounted) return;
+          if (isLink) {
+            LinkUtils.openLink(context, matchedText);
+          } else {
+            _openMessageMentionSearch(context, matchedText);
+          }
+        };
+      _recognizers.add(recognizer);
+      spans.add(
+        TextSpan(
+          text: matchedText,
+          style: isLink ? linkStyle : mentionStyle,
+          recognizer: recognizer,
+        ),
+      );
+      cursor = next.end;
+    }
+
+    return spans;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_hasAnimatedEmoji && !widget.hasInteractiveText) {
+      return Text(widget.content, style: widget.defaultStyle);
+    }
+    if (_hasAnimatedEmoji) {
+      return Text.rich(TextSpan(children: _spans));
+    }
+    return RichText(text: TextSpan(children: _spans));
   }
 }
 

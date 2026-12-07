@@ -718,14 +718,7 @@ class _CustomerAppState extends ConsumerState<CustomerApp>
     setBrowserTitle(normalized);
   }
 
-  int _computeUnreadChatCount(ChatListState state) {
-    return state.pinnedChats
-            .where((c) => c.unreadCount > 0)
-            .fold<int>(0, (sum, c) => sum + c.unreadCount) +
-        state.regularChats
-            .where((c) => c.unreadCount > 0)
-            .fold<int>(0, (sum, c) => sum + c.unreadCount);
-  }
+  int _computeUnreadChatCount(ChatListState state) => state.totalUnreadCount;
 
   void _syncUnreadBadgeCount(int count) {
     if (PlatformUtils.isMobile) {

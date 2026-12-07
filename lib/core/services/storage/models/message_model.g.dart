@@ -1,6 +1,4 @@
-// 文件用途：由代码生成器生成 message model 的序列化或数据库适配代码，请勿手工修改。
 // GENERATED CODE - DO NOT MODIFY BY HAND
-// 核心逻辑：仅承载代码生成器输出的序列化、数据库适配或字段映射代码，业务逻辑位于对应源文件。
 
 part of 'message_model.dart';
 
@@ -262,6 +260,24 @@ const MessageModelSchema = CollectionSchema(
         ),
         IndexPropertySchema(
           name: r'createdAt',
+          type: IndexType.value,
+          caseSensitive: false,
+        )
+      ],
+    ),
+    r'chatId_seq': IndexSchema(
+      id: 8646010930106171351,
+      name: r'chatId_seq',
+      unique: false,
+      replace: false,
+      properties: [
+        IndexPropertySchema(
+          name: r'chatId',
+          type: IndexType.hash,
+          caseSensitive: true,
+        ),
+        IndexPropertySchema(
+          name: r'seq',
           type: IndexType.value,
           caseSensitive: false,
         )
@@ -1113,6 +1129,147 @@ extension MessageModelQueryWhere
         lower: [chatId, lowerCreatedAt],
         includeLower: includeLower,
         upper: [chatId, upperCreatedAt],
+        includeUpper: includeUpper,
+      ));
+    });
+  }
+
+  QueryBuilder<MessageModel, MessageModel, QAfterWhereClause>
+      chatIdEqualToAnySeq(String chatId) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(IndexWhereClause.equalTo(
+        indexName: r'chatId_seq',
+        value: [chatId],
+      ));
+    });
+  }
+
+  QueryBuilder<MessageModel, MessageModel, QAfterWhereClause>
+      chatIdNotEqualToAnySeq(String chatId) {
+    return QueryBuilder.apply(this, (query) {
+      if (query.whereSort == Sort.asc) {
+        return query
+            .addWhereClause(IndexWhereClause.between(
+              indexName: r'chatId_seq',
+              lower: [],
+              upper: [chatId],
+              includeUpper: false,
+            ))
+            .addWhereClause(IndexWhereClause.between(
+              indexName: r'chatId_seq',
+              lower: [chatId],
+              includeLower: false,
+              upper: [],
+            ));
+      } else {
+        return query
+            .addWhereClause(IndexWhereClause.between(
+              indexName: r'chatId_seq',
+              lower: [chatId],
+              includeLower: false,
+              upper: [],
+            ))
+            .addWhereClause(IndexWhereClause.between(
+              indexName: r'chatId_seq',
+              lower: [],
+              upper: [chatId],
+              includeUpper: false,
+            ));
+      }
+    });
+  }
+
+  QueryBuilder<MessageModel, MessageModel, QAfterWhereClause> chatIdSeqEqualTo(
+      String chatId, int seq) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(IndexWhereClause.equalTo(
+        indexName: r'chatId_seq',
+        value: [chatId, seq],
+      ));
+    });
+  }
+
+  QueryBuilder<MessageModel, MessageModel, QAfterWhereClause>
+      chatIdEqualToSeqNotEqualTo(String chatId, int seq) {
+    return QueryBuilder.apply(this, (query) {
+      if (query.whereSort == Sort.asc) {
+        return query
+            .addWhereClause(IndexWhereClause.between(
+              indexName: r'chatId_seq',
+              lower: [chatId],
+              upper: [chatId, seq],
+              includeUpper: false,
+            ))
+            .addWhereClause(IndexWhereClause.between(
+              indexName: r'chatId_seq',
+              lower: [chatId, seq],
+              includeLower: false,
+              upper: [chatId],
+            ));
+      } else {
+        return query
+            .addWhereClause(IndexWhereClause.between(
+              indexName: r'chatId_seq',
+              lower: [chatId, seq],
+              includeLower: false,
+              upper: [chatId],
+            ))
+            .addWhereClause(IndexWhereClause.between(
+              indexName: r'chatId_seq',
+              lower: [chatId],
+              upper: [chatId, seq],
+              includeUpper: false,
+            ));
+      }
+    });
+  }
+
+  QueryBuilder<MessageModel, MessageModel, QAfterWhereClause>
+      chatIdEqualToSeqGreaterThan(
+    String chatId,
+    int seq, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(IndexWhereClause.between(
+        indexName: r'chatId_seq',
+        lower: [chatId, seq],
+        includeLower: include,
+        upper: [chatId],
+      ));
+    });
+  }
+
+  QueryBuilder<MessageModel, MessageModel, QAfterWhereClause>
+      chatIdEqualToSeqLessThan(
+    String chatId,
+    int seq, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(IndexWhereClause.between(
+        indexName: r'chatId_seq',
+        lower: [chatId],
+        upper: [chatId, seq],
+        includeUpper: include,
+      ));
+    });
+  }
+
+  QueryBuilder<MessageModel, MessageModel, QAfterWhereClause>
+      chatIdEqualToSeqBetween(
+    String chatId,
+    int lowerSeq,
+    int upperSeq, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(IndexWhereClause.between(
+        indexName: r'chatId_seq',
+        lower: [chatId, lowerSeq],
+        includeLower: includeLower,
+        upper: [chatId, upperSeq],
         includeUpper: includeUpper,
       ));
     });

@@ -1,5 +1,7 @@
 // 文件用途：实现 E2EEService 相关逻辑，服务于业务服务。
 // 核心逻辑：管理设备密钥、会话密钥和消息加解密，处理密钥恢复、轮换及缺少密钥时的可恢复错误。
+import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -79,6 +81,18 @@ class E2EEService {
   final ApiClient _api;
 
   Future<void>? _ensureFuture;
+  String? _cachedDeviceId;
+  final Map<String, _StoredKeyPair> _keyPairCache = <String, _StoredKeyPair>{};
+  final Map<String, String> _registeredDeviceCache = <String, String>{};
+  final Set<String> _checkedPendingRotationNamespaces = <String>{};
+  final Map<String, List<_RecoveredIdentityRef>> _recoveredRefsCache =
+      <String, List<_RecoveredIdentityRef>>{};
+  final Map<String, RSAPrivateKey> _recoveredPrivateKeyCache =
+      <String, RSAPrivateKey>{};
+  static const int _maxPublicKeyCacheEntries = 2048;
+  final LinkedHashMap<String, RSAPublicKey> _publicKeyCache =
+      LinkedHashMap<String, RSAPublicKey>();
+  static final _AsyncSemaphore _cryptoSemaphore = _AsyncSemaphore(4);
 
   E2EEService(this._api);
 
@@ -122,6 +136,7 @@ class E2EEService {
         key: 'e2ee_rotation_private_$namespace',
         value: pendingPrivate,
       );
+      _checkedPendingRotationNamespaces.remove(namespace);
     }
 
     await _commitPendingRotation(
@@ -376,25 +391,11 @@ class E2EEService {
 
     // 每条消息生成独立的内容密钥和 MAC 密钥，内容只加密一次。
     final secret = _randomBytes(64);
-    final aesKey = Uint8List.sublistView(secret, 0, 32);
-    final macKey = Uint8List.sublistView(secret, 32, 64);
     final iv = _randomBytes(16);
-
-    final plainJson = jsonEncode({
-      'version': 1,
-      'content': content,
-      if (replyTo != null) 'reply_to': replyTo,
-      if (mentions != null && mentions.isNotEmpty) 'mentions': mentions,
-    });
-    final plainBytes = Uint8List.fromList(utf8.encode(plainJson));
-    final cipherBytes = _encryptAesCbc(plainBytes, aesKey, iv);
-    final macBytes =
-        _hmacSha256(macKey, Uint8List.fromList([...iv, ...cipherBytes]));
 
     // 内容密钥只在本地生成一次，然后为会话内每台设备分别封装一份；
     // 这样消息正文只上传一份密文，接收端用属于自己的 RSA 信封取回同一密钥。
-    final envelopes = <E2EEKeyEnvelope>[];
-    final validDeviceCountByUser = <String, int>{};
+    final candidateDevices = <_EncryptDeviceInput>[];
     final seen = <String>{};
     for (final device in deviceBundle.devices) {
       if (device.userId.isEmpty ||
@@ -406,27 +407,54 @@ class E2EEService {
       if (!seen.add(key)) {
         continue;
       }
-      try {
-        final publicKey = _publicKeyFromJwk(device.publicKey);
-        final wrappedKey = _rsaEncrypt(secret, publicKey);
-        envelopes.add(
-          E2EEKeyEnvelope(
-            userId: device.userId,
-            deviceId: device.deviceId,
-            algo: device.algo.isNotEmpty ? device.algo : _publicAlgo,
-            encryptedKey: _b64(wrappedKey),
-          ),
-        );
-        validDeviceCountByUser.update(
-          device.userId,
-          (value) => value + 1,
-          ifAbsent: () => 1,
-        );
-      } catch (e) {
-        debugPrint(
-            '[E2EE] Skip invalid public key for ${device.userId}/${device.deviceId}: $e');
+      RSAPublicKey? parsedKey = _getCachedPublicKey(device.publicKey);
+      if (parsedKey == null) {
+        try {
+          parsedKey = _publicKeyFromJwk(device.publicKey);
+          _putCachedPublicKey(device.publicKey, parsedKey);
+        } catch (e) {
+          debugPrint(
+              '[E2EE] Skip invalid public key for ${device.userId}/${device.deviceId}: $e');
+          continue;
+        }
       }
+      if (parsedKey.modulus == null || parsedKey.exponent == null) {
+        continue;
+      }
+      candidateDevices.add(
+        _EncryptDeviceInput(
+          userId: device.userId,
+          deviceId: device.deviceId,
+          algo: device.algo.isNotEmpty ? device.algo : _publicAlgo,
+          modulus: parsedKey.modulus!,
+          exponent: parsedKey.exponent!,
+        ),
+      );
     }
+
+    final plainJson = jsonEncode({
+      'version': 1,
+      'content': content,
+      if (replyTo != null) 'reply_to': replyTo,
+      if (mentions != null && mentions.isNotEmpty) 'mentions': mentions,
+    });
+
+    // 超过少量设备信封时切到后台 Isolate 执行大整数 RSA 封装，避免大群发消息卡死主线程。
+    final encryptReq = _EncryptIsolateRequest(
+      plainJson: plainJson,
+      secret: secret,
+      iv: iv,
+      devices: candidateDevices,
+    );
+    final _EncryptIsolateResponse isolateOut =
+        (!kIsWeb && candidateDevices.length >= 4)
+            ? await _cryptoSemaphore.run(
+                () => compute(_runEncryptInIsolate, encryptReq),
+              )
+            : _runEncryptInIsolate(encryptReq);
+
+    final envelopes = isolateOut.envelopes;
+    final validDeviceCountByUser = isolateOut.validDeviceCountByUser;
 
     final missingUsers = deviceBundle.members
         .where((userId) => (validDeviceCountByUser[userId] ?? 0) == 0)
@@ -459,11 +487,56 @@ class E2EEService {
       payload: E2EEPayload(
         version: 1,
         algo: _algo,
-        ciphertext: _b64(cipherBytes),
-        iv: _b64(iv),
-        mac: _b64(macBytes),
+        ciphertext: isolateOut.ciphertext,
+        iv: isolateOut.iv,
+        mac: isolateOut.mac,
         envelopes: envelopes,
       ),
+    );
+  }
+
+  /// 快速解密原始 JSON 载荷：在大群场景下只提取匹配本机 device_id 的单个信封，
+  /// 避免为每条消息构造上千个 [E2EEKeyEnvelope] 实例。
+  Future<E2EEDecryptResult?> decryptRawPayload(
+    Map<String, dynamic> rawPayload,
+  ) async {
+    final ciphertext = rawPayload['ciphertext']?.toString() ?? '';
+    final iv = rawPayload['iv']?.toString() ?? '';
+    final mac = rawPayload['mac']?.toString() ?? '';
+    final rawEnvelopes = rawPayload['envelopes'];
+    if (ciphertext.isEmpty ||
+        iv.isEmpty ||
+        mac.isEmpty ||
+        rawEnvelopes is! List ||
+        rawEnvelopes.isEmpty) {
+      return null;
+    }
+
+    final keyPair = await _ensureRegisteredAndGetKeyPair();
+    String? encryptedKey;
+    for (final item in rawEnvelopes) {
+      if (item is Map && item['device_id']?.toString() == keyPair.deviceId) {
+        encryptedKey = item['encrypted_key']?.toString();
+        break;
+      }
+    }
+
+    var decryptionPrivateKey = keyPair.privateKey;
+    if (encryptedKey == null || encryptedKey.isEmpty) {
+      final recovered =
+          await _findRecoveredIdentityForRawEnvelopes(rawEnvelopes);
+      if (recovered == null) return null;
+      encryptedKey = recovered.envelope.encryptedKey;
+      decryptionPrivateKey = recovered.privateKey;
+    }
+    if (encryptedKey.isEmpty) return null;
+
+    return _decryptMatchedEnvelope(
+      encryptedKey: encryptedKey,
+      iv: iv,
+      ciphertext: ciphertext,
+      mac: mac,
+      privateKey: decryptionPrivateKey,
     );
   }
 
@@ -472,8 +545,7 @@ class E2EEService {
       return null;
     }
 
-    await ensureDeviceKeyRegistered();
-    final keyPair = await _loadOrCreateKeyPair();
+    final keyPair = await _ensureRegisteredAndGetKeyPair();
     var envelope = payload.envelopes.cast<E2EEKeyEnvelope?>().firstWhere(
           (item) => item?.deviceId == keyPair.deviceId,
           orElse: () => null,
@@ -486,21 +558,45 @@ class E2EEService {
       decryptionPrivateKey = recovered.privateKey;
     }
 
-    final wrappedSecret = _b64d(envelope.encryptedKey);
-    final secret = _rsaDecrypt(wrappedSecret, decryptionPrivateKey);
-    if (secret.length < 64) {
+    return _decryptMatchedEnvelope(
+      encryptedKey: envelope.encryptedKey,
+      iv: payload.iv,
+      ciphertext: payload.ciphertext,
+      mac: payload.mac,
+      privateKey: decryptionPrivateKey,
+    );
+  }
+
+  Future<E2EEDecryptResult?> _decryptMatchedEnvelope({
+    required String encryptedKey,
+    required String iv,
+    required String ciphertext,
+    required String mac,
+    required RSAPrivateKey privateKey,
+  }) async {
+    if (privateKey.modulus == null ||
+        privateKey.privateExponent == null ||
+        privateKey.p == null ||
+        privateKey.q == null) {
       return null;
     }
+    final req = _DecryptIsolateRequest(
+      encryptedKey: encryptedKey,
+      iv: iv,
+      ciphertext: ciphertext,
+      mac: mac,
+      modulus: privateKey.modulus!,
+      privateExponent: privateKey.privateExponent!,
+      p: privateKey.p!,
+      q: privateKey.q!,
+    );
+    final _DecryptIsolateResponse res = !kIsWeb
+        ? await _cryptoSemaphore.run(
+            () => compute(_runDecryptInIsolate, req),
+          )
+        : _runDecryptInIsolate(req);
 
-    final aesKey = Uint8List.sublistView(secret, 0, 32);
-    final macKey = Uint8List.sublistView(secret, 32, 64);
-    final iv = _b64d(payload.iv);
-    final cipherBytes = _b64d(payload.ciphertext);
-    final expectedMac =
-        _hmacSha256(macKey, Uint8List.fromList([...iv, ...cipherBytes]));
-    final actualMac = _b64d(payload.mac);
-    // 必须先以常量时间比较校验 IV 和密文，再执行 CBC 解密。
-    if (!_constantTimeEquals(expectedMac, actualMac)) {
+    if (res.macFailed) {
       throw Exception(
         _e2eeText(
           zhCN: '消息签名校验失败',
@@ -509,34 +605,48 @@ class E2EEService {
         ),
       );
     }
+    return res.result;
+  }
 
-    final plainBytes = _decryptAesCbc(cipherBytes, aesKey, iv);
-    final decoded = jsonDecode(utf8.decode(plainBytes));
-    if (decoded is! Map) {
-      return null;
+  RSAPublicKey? _getCachedPublicKey(String jwk) {
+    final existing = _publicKeyCache.remove(jwk);
+    if (existing != null) {
+      _publicKeyCache[jwk] = existing;
     }
+    return existing;
+  }
 
-    final map = Map<String, dynamic>.from(decoded as Map);
-    final content = map['content'];
-    return E2EEDecryptResult(
-      content: content is Map
-          ? Map<String, dynamic>.from(content)
-          : <String, dynamic>{},
-      replyTo: map['reply_to'] is Map
-          ? Map<String, dynamic>.from(map['reply_to'] as Map)
-          : null,
-      mentions: map['mentions'] is List
-          ? (map['mentions'] as List).map((item) => item.toString()).toList()
-          : null,
-    );
+  void _putCachedPublicKey(String jwk, RSAPublicKey key) {
+    _publicKeyCache.remove(jwk);
+    _publicKeyCache[jwk] = key;
+    while (_publicKeyCache.length > _maxPublicKeyCacheEntries) {
+      _publicKeyCache.remove(_publicKeyCache.keys.first);
+    }
+  }
+
+  Future<_StoredKeyPair> _ensureRegisteredAndGetKeyPair() async {
+    final namespace = await _deviceStorageNamespace();
+    final cachedKeyPair = _keyPairCache[namespace];
+    if (cachedKeyPair != null &&
+        _registeredDeviceCache[namespace] == cachedKeyPair.deviceId &&
+        _checkedPendingRotationNamespaces.contains(namespace)) {
+      return cachedKeyPair;
+    }
+    await ensureDeviceKeyRegistered();
+    return _loadOrCreateKeyPair(knownNamespace: namespace);
   }
 
   Future<void> _ensureDeviceKeyRegisteredInternal() async {
-    await _resumePendingRotationIfAny();
-    final keyPair = await _loadOrCreateKeyPair();
-    final registeredDeviceKey = await _registeredDeviceStorageKey();
+    final namespace = await _deviceStorageNamespace();
+    await _resumePendingRotationIfAny(knownNamespace: namespace);
+    final keyPair = await _loadOrCreateKeyPair(knownNamespace: namespace);
+    if (_registeredDeviceCache[namespace] == keyPair.deviceId) {
+      return;
+    }
+    final registeredDeviceKey = 'e2ee_registered_device_$namespace';
     final registeredDevice = await _storage.read(key: registeredDeviceKey);
     if (registeredDevice == keyPair.deviceId) {
+      _registeredDeviceCache[namespace] = keyPair.deviceId;
       return;
     }
 
@@ -561,12 +671,17 @@ class E2EEService {
     }
     // 仅服务端确认成功后写注册标记，本地标记只是避免重复上传的缓存。
     await _storage.write(key: registeredDeviceKey, value: keyPair.deviceId);
+    _registeredDeviceCache[namespace] = keyPair.deviceId;
   }
 
-  Future<void> _resumePendingRotationIfAny() async {
+  Future<void> _resumePendingRotationIfAny({String? knownNamespace}) async {
     final accountId = (await TokenStorage.getUserId())?.trim() ?? '';
     if (accountId.isEmpty) return;
-    final namespace = await _deviceStorageNamespaceFor(accountId);
+    final namespace =
+        knownNamespace ?? await _deviceStorageNamespaceFor(accountId);
+    if (_checkedPendingRotationNamespaces.contains(namespace)) {
+      return;
+    }
     final pendingPublic = await _storage.read(
       key: 'e2ee_rotation_public_$namespace',
     );
@@ -574,6 +689,7 @@ class E2EEService {
       key: 'e2ee_rotation_private_$namespace',
     );
     if ((pendingPublic ?? '').isEmpty || (pendingPrivate ?? '').isEmpty) {
+      _checkedPendingRotationNamespaces.add(namespace);
       return;
     }
     await _commitPendingRotation(
@@ -582,6 +698,7 @@ class E2EEService {
       publicJwk: pendingPublic!,
       privateJwk: pendingPrivate!,
     );
+    _checkedPendingRotationNamespaces.add(namespace);
   }
 
   Future<void> _commitPendingRotation({
@@ -607,7 +724,7 @@ class E2EEService {
 
     // 服务端公钥更新成功后再切换正式本地身份；待提交副本保留到全部写入完成，
     // 进程中断时可继续提交同一密钥对。
-    final deviceId = await DeviceService.getDeviceId();
+    final deviceId = await _getDeviceIdCached();
     await _storage.write(key: 'e2ee_public_key_$namespace', value: publicJwk);
     await _storage.write(key: 'e2ee_private_key_$namespace', value: privateJwk);
     await _storage.write(
@@ -616,6 +733,15 @@ class E2EEService {
     );
     await _storage.delete(key: 'e2ee_rotation_public_$namespace');
     await _storage.delete(key: 'e2ee_rotation_private_$namespace');
+    _keyPairCache[namespace] = _StoredKeyPair(
+      deviceId: deviceId,
+      publicJwk: publicJwk,
+      privateJwk: privateJwk,
+      publicKey: _publicKeyFromJwk(publicJwk),
+      privateKey: _privateKeyFromJwk(privateJwk),
+    );
+    _registeredDeviceCache[namespace] = deviceId;
+    _checkedPendingRotationNamespaces.add(namespace);
     _ensureFuture = null;
   }
 
@@ -667,10 +793,16 @@ class E2EEService {
     return ChatDeviceKeyBundle(members: const [], devices: const []);
   }
 
-  Future<_StoredKeyPair> _loadOrCreateKeyPair() async {
-    final deviceId = await DeviceService.getDeviceId();
-    final publicKeyStorageKey = await _publicKeyStorageKey();
-    final privateKeyStorageKey = await _privateKeyStorageKey();
+  Future<_StoredKeyPair> _loadOrCreateKeyPair({String? knownNamespace}) async {
+    final namespace = knownNamespace ?? await _deviceStorageNamespace();
+    final cached = _keyPairCache[namespace];
+    if (cached != null) {
+      return cached;
+    }
+
+    final deviceId = await _getDeviceIdCached();
+    final publicKeyStorageKey = 'e2ee_public_key_$namespace';
+    final privateKeyStorageKey = 'e2ee_private_key_$namespace';
 
     // 正式身份以安全存储中成对存在的公私钥为准，缺任一项都重新生成整对密钥。
     final publicJwk = await _storage.read(key: publicKeyStorageKey);
@@ -679,13 +811,15 @@ class E2EEService {
         publicJwk.isNotEmpty &&
         privateJwk != null &&
         privateJwk.isNotEmpty) {
-      return _StoredKeyPair(
+      final loaded = _StoredKeyPair(
         deviceId: deviceId,
         publicJwk: publicJwk,
         privateJwk: privateJwk,
         publicKey: _publicKeyFromJwk(publicJwk),
         privateKey: _privateKeyFromJwk(privateJwk),
       );
+      _keyPairCache[namespace] = loaded;
+      return loaded;
     }
 
     String? newPublicJwk;
@@ -718,13 +852,15 @@ class E2EEService {
     await _storage.write(key: publicKeyStorageKey, value: newPublicJwk);
     await _storage.write(key: privateKeyStorageKey, value: newPrivateJwk);
 
-    return _StoredKeyPair(
+    final created = _StoredKeyPair(
       deviceId: deviceId,
       publicJwk: newPublicJwk,
       privateJwk: newPrivateJwk,
       publicKey: publicKey,
       privateKey: privateKey,
     );
+    _keyPairCache[namespace] = created;
+    return created;
   }
 
   AsymmetricKeyPair<PublicKey, PrivateKey> _generateRsaKeyPair() {
@@ -896,8 +1032,16 @@ class E2EEService {
     return _deviceStorageNamespaceFor(userId);
   }
 
+  Future<String> _getDeviceIdCached() async {
+    final cached = _cachedDeviceId;
+    if (cached != null && cached.isNotEmpty) return cached;
+    final id = await DeviceService.getDeviceId();
+    _cachedDeviceId = id;
+    return id;
+  }
+
   Future<String> _deviceStorageNamespaceFor(String userId) async {
-    final deviceId = await DeviceService.getDeviceId();
+    final deviceId = await _getDeviceIdCached();
     // 账号与设备共同构成命名空间，同一设备切号或同一账号换设备都不会共用私钥。
     return crypto.sha256
         .convert(utf8.encode('$userId\u0000$deviceId'))
@@ -906,21 +1050,32 @@ class E2EEService {
 
   Future<List<_RecoveredIdentityRef>> _readRecoveredIdentityIndex(
       String namespace) async {
+    final cached = _recoveredRefsCache[namespace];
+    if (cached != null) return cached;
     final raw = await _storage.read(
       key: 'e2ee_recovered_identity_index_$namespace',
     );
-    if ((raw ?? '').isEmpty) return const [];
+    if ((raw ?? '').isEmpty) {
+      _recoveredRefsCache[namespace] = const [];
+      return const [];
+    }
     try {
       final decoded = jsonDecode(raw!);
-      if (decoded is! List) return const [];
-      return decoded
+      if (decoded is! List) {
+        _recoveredRefsCache[namespace] = const [];
+        return const [];
+      }
+      final parsed = decoded
           .whereType<Map>()
           .map((item) => _RecoveredIdentityRef.fromJson(
                 Map<String, dynamic>.from(item),
               ))
           .where((item) => item.deviceId.isNotEmpty)
-          .toList();
+          .toList(growable: false);
+      _recoveredRefsCache[namespace] = parsed;
+      return parsed;
     } catch (_) {
+      _recoveredRefsCache[namespace] = const [];
       return const [];
     }
   }
@@ -938,10 +1093,14 @@ class E2EEService {
       key: 'e2ee_recovered_public_${namespace}_$keySuffix',
       value: publicJwk,
     );
+    final privateStorageKey =
+        'e2ee_recovered_private_${namespace}_$keySuffix';
     await _storage.write(
-      key: 'e2ee_recovered_private_${namespace}_$keySuffix',
+      key: privateStorageKey,
       value: privateJwk,
     );
+    _recoveredPrivateKeyCache.remove(privateStorageKey);
+    _recoveredRefsCache.remove(namespace);
     final refs = (await _readRecoveredIdentityIndex(namespace)).toList();
     refs.removeWhere((item) => item.deviceId == sourceDeviceId);
     refs.add(_RecoveredIdentityRef(
@@ -954,6 +1113,52 @@ class E2EEService {
       key: 'e2ee_recovered_identity_index_$namespace',
       value: jsonEncode(refs.map((item) => item.toJson()).toList()),
     );
+    _recoveredRefsCache[namespace] = List.unmodifiable(refs);
+  }
+
+  Future<_RecoveredDecryptionIdentity?> _findRecoveredIdentityForRawEnvelopes(
+      List<dynamic> rawEnvelopes) async {
+    final accountId = (await TokenStorage.getUserId())?.trim() ?? '';
+    if (accountId.isEmpty) return null;
+    final namespace = await _deviceStorageNamespaceFor(accountId);
+    final refs = await _readRecoveredIdentityIndex(namespace);
+    if (refs.isEmpty) return null;
+    for (final ref in refs) {
+      Map<String, dynamic>? matchedRaw;
+      for (final item in rawEnvelopes) {
+        if (item is Map && item['device_id']?.toString() == ref.deviceId) {
+          matchedRaw = Map<String, dynamic>.from(item);
+          break;
+        }
+      }
+      if (matchedRaw == null) continue;
+      final privateKey = await _loadRecoveredPrivateKey(namespace, ref);
+      if (privateKey == null) continue;
+      return _RecoveredDecryptionIdentity(
+        envelope: E2EEKeyEnvelope.fromJson(matchedRaw),
+        privateKey: privateKey,
+      );
+    }
+    return null;
+  }
+
+  Future<RSAPrivateKey?> _loadRecoveredPrivateKey(
+    String namespace,
+    _RecoveredIdentityRef ref,
+  ) async {
+    final storageKey = 'e2ee_recovered_private_${namespace}_${ref.keySuffix}';
+    final cached = _recoveredPrivateKeyCache[storageKey];
+    if (cached != null) return cached;
+    final privateJwk = await _storage.read(key: storageKey);
+    if ((privateJwk ?? '').isEmpty) return null;
+    try {
+      final parsed = _privateKeyFromJwk(privateJwk!);
+      _recoveredPrivateKeyCache[storageKey] = parsed;
+      return parsed;
+    } catch (error) {
+      debugPrint('[E2EE] Skip invalid recovered identity: $error');
+      return null;
+    }
   }
 
   Future<_RecoveredDecryptionIdentity?> _findRecoveredIdentityForPayload(
@@ -962,24 +1167,19 @@ class E2EEService {
     if (accountId.isEmpty) return null;
     final namespace = await _deviceStorageNamespaceFor(accountId);
     final refs = await _readRecoveredIdentityIndex(namespace);
+    if (refs.isEmpty) return null;
     for (final ref in refs) {
       final envelope = payload.envelopes.cast<E2EEKeyEnvelope?>().firstWhere(
             (item) => item?.deviceId == ref.deviceId,
             orElse: () => null,
           );
       if (envelope == null) continue;
-      final privateJwk = await _storage.read(
-        key: 'e2ee_recovered_private_${namespace}_${ref.keySuffix}',
+      final privateKey = await _loadRecoveredPrivateKey(namespace, ref);
+      if (privateKey == null) continue;
+      return _RecoveredDecryptionIdentity(
+        envelope: envelope,
+        privateKey: privateKey,
       );
-      if ((privateJwk ?? '').isEmpty) continue;
-      try {
-        return _RecoveredDecryptionIdentity(
-          envelope: envelope,
-          privateKey: _privateKeyFromJwk(privateJwk!),
-        );
-      } catch (error) {
-        debugPrint('[E2EE] Skip invalid recovered identity: $error');
-      }
     }
     return null;
   }
@@ -1041,4 +1241,261 @@ class _StoredKeyPair {
     required this.publicKey,
     required this.privateKey,
   });
+}
+
+class _AsyncSemaphore {
+  _AsyncSemaphore(this._maxConcurrent) : assert(_maxConcurrent > 0);
+
+  final int _maxConcurrent;
+  int _active = 0;
+  final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
+
+  Future<T> run<T>(Future<T> Function() action) async {
+    if (_active >= _maxConcurrent) {
+      final waiter = Completer<void>();
+      _waiters.addLast(waiter);
+      await waiter.future;
+    }
+    _active++;
+    try {
+      return await action();
+    } finally {
+      _active--;
+      if (_waiters.isNotEmpty) {
+        _waiters.removeFirst().complete();
+      }
+    }
+  }
+}
+
+class _EncryptDeviceInput {
+  final String userId;
+  final String deviceId;
+  final String algo;
+  final BigInt modulus;
+  final BigInt exponent;
+
+  const _EncryptDeviceInput({
+    required this.userId,
+    required this.deviceId,
+    required this.algo,
+    required this.modulus,
+    required this.exponent,
+  });
+}
+
+class _EncryptIsolateRequest {
+  final String plainJson;
+  final Uint8List secret;
+  final Uint8List iv;
+  final List<_EncryptDeviceInput> devices;
+
+  const _EncryptIsolateRequest({
+    required this.plainJson,
+    required this.secret,
+    required this.iv,
+    required this.devices,
+  });
+}
+
+class _EncryptIsolateResponse {
+  final String ciphertext;
+  final String iv;
+  final String mac;
+  final List<E2EEKeyEnvelope> envelopes;
+  final Map<String, int> validDeviceCountByUser;
+
+  const _EncryptIsolateResponse({
+    required this.ciphertext,
+    required this.iv,
+    required this.mac,
+    required this.envelopes,
+    required this.validDeviceCountByUser,
+  });
+}
+
+class _DecryptIsolateRequest {
+  final String encryptedKey;
+  final String iv;
+  final String ciphertext;
+  final String mac;
+  final BigInt modulus;
+  final BigInt privateExponent;
+  final BigInt p;
+  final BigInt q;
+
+  const _DecryptIsolateRequest({
+    required this.encryptedKey,
+    required this.iv,
+    required this.ciphertext,
+    required this.mac,
+    required this.modulus,
+    required this.privateExponent,
+    required this.p,
+    required this.q,
+  });
+}
+
+class _DecryptIsolateResponse {
+  final E2EEDecryptResult? result;
+  final bool macFailed;
+
+  const _DecryptIsolateResponse({
+    this.result,
+    this.macFailed = false,
+  });
+}
+
+String _isolateB64(Uint8List bytes) =>
+    base64UrlEncode(bytes).replaceAll('=', '');
+
+Uint8List _isolateB64d(String value) {
+  final normalized =
+      value.padRight(value.length + ((4 - value.length % 4) % 4), '=');
+  return Uint8List.fromList(base64Url.decode(normalized));
+}
+
+Uint8List _isolateProcessRsa(AsymmetricBlockCipher cipher, Uint8List data) {
+  final output = BytesBuilder(copy: false);
+  var offset = 0;
+  while (offset < data.length) {
+    final chunkSize = min(cipher.inputBlockSize, data.length - offset);
+    output.add(
+      cipher.process(Uint8List.sublistView(data, offset, offset + chunkSize)),
+    );
+    offset += chunkSize;
+  }
+  return output.toBytes();
+}
+
+Uint8List _isolateHmacSha256(Uint8List key, Uint8List data) {
+  final hmac = crypto.Hmac(crypto.sha256, key);
+  return Uint8List.fromList(hmac.convert(data).bytes);
+}
+
+bool _isolateConstantTimeEquals(Uint8List a, Uint8List b) {
+  if (a.length != b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff == 0;
+}
+
+_EncryptIsolateResponse _runEncryptInIsolate(_EncryptIsolateRequest req) {
+  final aesKey = Uint8List.sublistView(req.secret, 0, 32);
+  final macKey = Uint8List.sublistView(req.secret, 32, 64);
+  final plainBytes = Uint8List.fromList(utf8.encode(req.plainJson));
+
+  final encrypter = encrypt.Encrypter(
+    encrypt.AES(
+      encrypt.Key(aesKey),
+      mode: encrypt.AESMode.cbc,
+      padding: 'PKCS7',
+    ),
+  );
+  final cipherBytes = Uint8List.fromList(
+    encrypter.encryptBytes(plainBytes, iv: encrypt.IV(req.iv)).bytes,
+  );
+  final macInput = Uint8List(req.iv.length + cipherBytes.length);
+  macInput.setRange(0, req.iv.length, req.iv);
+  macInput.setRange(req.iv.length, macInput.length, cipherBytes);
+  final macBytes = _isolateHmacSha256(macKey, macInput);
+
+  final envelopes = <E2EEKeyEnvelope>[];
+  final validDeviceCountByUser = <String, int>{};
+  for (final device in req.devices) {
+    try {
+      final publicKey = RSAPublicKey(device.modulus, device.exponent);
+      final cipher = OAEPEncoding(RSAEngine())
+        ..init(true, PublicKeyParameter<RSAPublicKey>(publicKey));
+      final wrappedKey = _isolateProcessRsa(cipher, req.secret);
+      envelopes.add(
+        E2EEKeyEnvelope(
+          userId: device.userId,
+          deviceId: device.deviceId,
+          algo: device.algo,
+          encryptedKey: _isolateB64(wrappedKey),
+        ),
+      );
+      validDeviceCountByUser.update(
+        device.userId,
+        (value) => value + 1,
+        ifAbsent: () => 1,
+      );
+    } catch (_) {
+      // Skip broken public key inside worker
+    }
+  }
+
+  return _EncryptIsolateResponse(
+    ciphertext: _isolateB64(cipherBytes),
+    iv: _isolateB64(req.iv),
+    mac: _isolateB64(macBytes),
+    envelopes: envelopes,
+    validDeviceCountByUser: validDeviceCountByUser,
+  );
+}
+
+_DecryptIsolateResponse _runDecryptInIsolate(_DecryptIsolateRequest req) {
+  final wrappedSecret = _isolateB64d(req.encryptedKey);
+  final privateKey = RSAPrivateKey(
+    req.modulus,
+    req.privateExponent,
+    req.p,
+    req.q,
+  );
+  final rsaCipher = OAEPEncoding(RSAEngine())
+    ..init(false, PrivateKeyParameter<RSAPrivateKey>(privateKey));
+  final secret = _isolateProcessRsa(rsaCipher, wrappedSecret);
+  if (secret.length < 64) {
+    return const _DecryptIsolateResponse();
+  }
+
+  final aesKey = Uint8List.sublistView(secret, 0, 32);
+  final macKey = Uint8List.sublistView(secret, 32, 64);
+  final iv = _isolateB64d(req.iv);
+  final cipherBytes = _isolateB64d(req.ciphertext);
+  final macInput = Uint8List(iv.length + cipherBytes.length);
+  macInput.setRange(0, iv.length, iv);
+  macInput.setRange(iv.length, macInput.length, cipherBytes);
+  final expectedMac = _isolateHmacSha256(macKey, macInput);
+  final actualMac = _isolateB64d(req.mac);
+  if (!_isolateConstantTimeEquals(expectedMac, actualMac)) {
+    return const _DecryptIsolateResponse(macFailed: true);
+  }
+
+  final encrypter = encrypt.Encrypter(
+    encrypt.AES(
+      encrypt.Key(aesKey),
+      mode: encrypt.AESMode.cbc,
+      padding: 'PKCS7',
+    ),
+  );
+  final plainBytes = Uint8List.fromList(
+    encrypter.decryptBytes(
+      encrypt.Encrypted(cipherBytes),
+      iv: encrypt.IV(iv),
+    ),
+  );
+  final decoded = jsonDecode(utf8.decode(plainBytes));
+  if (decoded is! Map) {
+    return const _DecryptIsolateResponse();
+  }
+
+  final map = Map<String, dynamic>.from(decoded);
+  final content = map['content'];
+  return _DecryptIsolateResponse(
+    result: E2EEDecryptResult(
+      content: content is Map
+          ? Map<String, dynamic>.from(content)
+          : <String, dynamic>{},
+      replyTo: map['reply_to'] is Map
+          ? Map<String, dynamic>.from(map['reply_to'] as Map)
+          : null,
+      mentions: map['mentions'] is List
+          ? (map['mentions'] as List).map((item) => item.toString()).toList()
+          : null,
+    ),
+  );
 }

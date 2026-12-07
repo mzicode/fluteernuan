@@ -17,6 +17,72 @@ import 'api/api_client.dart';
 typedef DirectUploadProgress = void Function(int sent, int total);
 
 @visibleForTesting
+bool isAmazonS3ObjectUrl(String? value) {
+  final uri = Uri.tryParse(value?.trim() ?? '');
+  final host = uri?.host.toLowerCase() ?? '';
+  return host == 's3.amazonaws.com' ||
+      host.contains('.s3.amazonaws.com') ||
+      (host.startsWith('s3.') && host.endsWith('.amazonaws.com')) ||
+      (host.contains('.s3.') && host.endsWith('.amazonaws.com'));
+}
+
+/// Backend may return fixed same-origin URLs with `expires_at: null`.
+/// Null means non-expiring; only unparseable non-null values keep the 8-minute fallback.
+@visibleForTesting
+DateTime? parseMediaAccessExpiresAt(
+  dynamic expiresAt, {
+  required DateTime fallbackNow,
+  Duration invalidFallback = const Duration(minutes: 8),
+}) {
+  if (expiresAt == null) return null;
+  final raw = expiresAt.toString().trim();
+  if (raw.isEmpty || raw.toLowerCase() == 'null') return null;
+  final parsed = DateTime.tryParse(raw)?.toLocal();
+  if (parsed != null) return parsed;
+  return fallbackNow.add(invalidFallback);
+}
+
+@visibleForTesting
+bool isMediaAccessCacheFresh({
+  required DateTime? expiresAt,
+  required DateTime now,
+  Duration safetyWindow = const Duration(seconds: 30),
+}) {
+  if (expiresAt == null) return true;
+  return expiresAt.isAfter(now.add(safetyWindow));
+}
+
+/// Fixed same-origin access URLs from `/media/access-urls` (`expires_at` null).
+bool isFixedSameOriginMediaAccessUrl(String? value) {
+  final uri = Uri.tryParse(value?.trim() ?? '');
+  if (uri == null || uri.host.isEmpty) return false;
+  if (uri.scheme != 'http' && uri.scheme != 'https') return false;
+  if (!ApiConfig.isAppMediaHost(uri.host)) return false;
+  final path = uri.path.toLowerCase();
+  // Raw /uploads/... object paths are not the fixed access URL contract.
+  if (path.contains('/uploads/')) return false;
+  return path.contains('/media/');
+}
+
+/// Defer unsigned private object URLs until access-urls resolves.
+/// Allow signed URLs and fixed same-origin media access URLs immediately.
+bool shouldDeferUnsignedPrivateMediaUrl({
+  required String? mediaId,
+  required String normalizedUrl,
+}) {
+  final id = mediaId?.trim() ?? '';
+  if (id.isEmpty || normalizedUrl.isEmpty) return false;
+  final uri = Uri.tryParse(normalizedUrl);
+  final hasSignature = uri?.queryParameters.keys.any(
+        (key) => key.toLowerCase() == 'x-amz-signature',
+      ) ??
+      false;
+  if (hasSignature) return false;
+  if (isFixedSameOriginMediaAccessUrl(normalizedUrl)) return false;
+  return true;
+}
+
+@visibleForTesting
 bool shouldFallbackToProxyUpload({
   required int code,
   required String message,
@@ -665,7 +731,7 @@ class S3DirectUploadService {
         .toList(growable: false);
     if (ids.isEmpty) return const <String, String>{};
 
-    // 私有媒体 URL 有时效性，缓存预留 30 秒安全窗口，防止渲染过程中链接刚好过期。
+    // 私有媒体 URL 有时效性，缓存预留 30 秒安全窗口；expires_at == null 表示固定地址不过期。
     final now = DateTime.now();
     final resolved = <String, String>{};
     final missing = <String>[];
@@ -673,7 +739,7 @@ class S3DirectUploadService {
       final cached = _accessURLCache[mediaId];
       if (!forceRefresh &&
           cached != null &&
-          cached.expiresAt.isAfter(now.add(const Duration(seconds: 30)))) {
+          isMediaAccessCacheFresh(expiresAt: cached.expiresAt, now: now)) {
         resolved[mediaId] = cached.url;
       } else {
         missing.add(mediaId);
@@ -762,11 +828,9 @@ class S3DirectUploadService {
     dynamic expiresAt, {
     required DateTime fallbackNow,
   }) {
-    final parsedExpiry =
-        DateTime.tryParse(expiresAt?.toString() ?? '')?.toLocal();
     _accessURLCache[mediaId] = _CachedAccessURL(
       url,
-      parsedExpiry ?? fallbackNow.add(const Duration(minutes: 8)),
+      parseMediaAccessExpiresAt(expiresAt, fallbackNow: fallbackNow),
     );
   }
 
@@ -827,7 +891,8 @@ class _CachedAccessURL {
   const _CachedAccessURL(this.url, this.expiresAt);
 
   final String url;
-  final DateTime expiresAt;
+  /// Null means a fixed, non-expiring access URL from the backend.
+  final DateTime? expiresAt;
 }
 
 @immutable

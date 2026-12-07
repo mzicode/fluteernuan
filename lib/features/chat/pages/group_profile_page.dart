@@ -671,12 +671,12 @@ class _GroupProfilePageState extends ConsumerState<GroupProfilePage> {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
               child: Consumer(
                 builder: (context, ref, _) {
-                  // 获取当前群组的静音状态
-                  final chatListState = ref.watch(chatListProvider);
-                  final allChats = chatListState.allChats;
-                  final currentChat =
-                      allChats.where((c) => c.id == widget.groupId).firstOrNull;
-                  final isMuted = currentChat?.isMuted ?? false;
+                  // 获取当前群组的静音状态（仅订阅该群静音字段，避免其他群消息触发重建）
+                  final isMuted = ref.watch(
+                    chatListProvider.select(
+                      (s) => s.isChatMuted(widget.groupId),
+                    ),
+                  );
 
                   return Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -1118,9 +1118,11 @@ class _GroupProfilePageState extends ConsumerState<GroupProfilePage> {
                     onTap: () => _showDissolveDialog(context),
                   ),
                 ] else if ((chatDetail != null && chatDetail.myRole >= 1) ||
-                    ref.watch(chatListProvider).allChats.any(
-                          (item) => item.id == widget.groupId,
-                        )) ...[
+                    ref.watch(
+                      chatListProvider.select(
+                        (s) => s.hasChat(widget.groupId),
+                      ),
+                    )) ...[
                   Padding(
                     padding: const EdgeInsets.only(left: 16),
                     child: Divider(

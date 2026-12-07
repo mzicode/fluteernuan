@@ -377,6 +377,43 @@ extension _ChatDetailRealtimeState on _ChatDetailPageState {
     }
   }
 
+  static const Duration _typingSubtitleThrottleInterval =
+      Duration(milliseconds: 300);
+
+  void _syncTypingSubtitleImmediate() {
+    _typingSubtitleThrottleTimer?.cancel();
+    _typingSubtitleThrottleTimer = null;
+    _lastTypingSubtitleSyncAt = DateTime.now();
+    final nextValue = _typingUsers.isEmpty
+        ? null
+        : (widget.chatType == ChatType.private ? '' : _typingUsers.values.last);
+    if (_typingSubtitleNotifier.value != nextValue) {
+      _typingSubtitleNotifier.value = nextValue;
+    }
+  }
+
+  void _scheduleTypingSubtitleSync() {
+    if (_typingUsers.isEmpty) {
+      _syncTypingSubtitleImmediate();
+      return;
+    }
+    final now = DateTime.now();
+    final lastAt = _lastTypingSubtitleSyncAt;
+    if (lastAt == null ||
+        now.difference(lastAt) >= _typingSubtitleThrottleInterval) {
+      _syncTypingSubtitleImmediate();
+      return;
+    }
+    if (_typingSubtitleThrottleTimer?.isActive ?? false) return;
+    final remaining = _typingSubtitleThrottleInterval - now.difference(lastAt);
+    _typingSubtitleThrottleTimer = Timer(remaining, () {
+      _typingSubtitleThrottleTimer = null;
+      if (mounted) {
+        _syncTypingSubtitleImmediate();
+      }
+    });
+  }
+
   void _setupTypingListener() {
     _wsService = ref.read(webSocketServiceProvider.notifier);
     final myUserId = ref.read(authServiceProvider).user?.uuid;
@@ -394,30 +431,28 @@ extension _ChatDetailRealtimeState on _ChatDetailPageState {
       // 不处理自己的 typing 事件
       if (userId == myUserId) return;
 
-      _updateState(() {
-        if (action == 'start') {
-          final userName = (data['user_name'] as String?)?.trim();
-          final displayName =
-              (userName != null && userName.isNotEmpty) ? userName : userId;
-          // 重新插入以保证群聊里“最后输入的人”在 map 末尾。
-          _typingUsers.remove(userId);
-          _typingUsers[userId] = displayName;
-          // 每个用户有独立的 8 秒超时 Timer，防止多人同时输入时互相取消
-          _typingUserTimers[userId]?.cancel();
-          _typingUserTimers[userId] = Timer(const Duration(seconds: 8), () {
-            if (mounted) {
-              _updateState(() {
-                _typingUsers.remove(userId);
-                _typingUserTimers.remove(userId);
-              });
-            }
-          });
-        } else {
-          _typingUsers.remove(userId);
-          _typingUserTimers[userId]?.cancel();
-          _typingUserTimers.remove(userId);
-        }
-      });
+      if (action == 'start') {
+        final userName = (data['user_name'] as String?)?.trim();
+        final displayName =
+            (userName != null && userName.isNotEmpty) ? userName : userId;
+        // 重新插入以保证群聊里“最后输入的人”在 map 末尾。
+        _typingUsers.remove(userId);
+        _typingUsers[userId] = displayName;
+        // 每个用户有独立的 8 秒超时 Timer，防止多人同时输入时互相取消
+        _typingUserTimers[userId]?.cancel();
+        _typingUserTimers[userId] = Timer(const Duration(seconds: 8), () {
+          if (mounted) {
+            _typingUsers.remove(userId);
+            _typingUserTimers.remove(userId);
+            _scheduleTypingSubtitleSync();
+          }
+        });
+      } else {
+        _typingUsers.remove(userId);
+        _typingUserTimers[userId]?.cancel();
+        _typingUserTimers.remove(userId);
+      }
+      _scheduleTypingSubtitleSync();
     });
 
     _pinnedHandlerId = _wsService!.registerHandler(

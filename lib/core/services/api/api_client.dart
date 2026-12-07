@@ -159,6 +159,13 @@ class ApiConfig {
     return '$query$fragment';
   }
 
+  /// True when [host] is the active API/media origin (e.g. web.cybndo.com).
+  static bool isAppMediaHost(String? host) {
+    final normalized = host?.trim().toLowerCase() ?? '';
+    if (normalized.isEmpty) return false;
+    return _isConfiguredMediaHost(normalized);
+  }
+
   static bool _isConfiguredMediaHost(String host) {
     final normalized = host.toLowerCase();
     for (final rawBase in [

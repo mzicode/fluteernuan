@@ -57,12 +57,12 @@ extension _ChatDetailInputArea on _ChatDetailPageState {
     }
   }
 
-  Widget _buildInputArea(bool isDark) {
+  Widget _buildInputArea(WidgetRef watchRef, bool isDark) {
     // 私聊不检查禁言
     if (widget.chatType == ChatType.private) {
-      return this._buildInputWithPreview(isDark);
+      return this._buildInputWithPreview(watchRef, isDark);
     }
     // 群组和频道
-    return this._buildInputAreaForGroupChannel(isDark);
+    return this._buildInputAreaForGroupChannel(watchRef, isDark);
   }
 }

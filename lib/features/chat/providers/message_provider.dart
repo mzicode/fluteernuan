@@ -419,19 +419,13 @@ String? _initialPrivateMediaDisplayUrl(String? mediaId, String? rawUrl) {
   // so starting an image request with it can leave CachedNetworkImage attached
   // to a failed 403 request while the signed URL is being resolved.
   //
-  // Keep the placeholder URL-less until _refreshPrivateMediaAccess replaces it
-  // with the authenticated short-lived URL.
-  final normalizedMediaId = mediaId?.trim() ?? '';
-  final uri = Uri.tryParse(normalizedUrl);
-  final hasSignature = uri?.queryParameters.keys.any(
-        (key) => key.toLowerCase() == 'x-amz-signature',
-      ) ??
-      false;
-  // The payload may contain an unsigned CloudFront, S3, or legacy storage
-  // URL. Once media_id is present, the object is private; rendering the raw
-  // URL first can poison the image cache with a transient 403/network failure
-  // before the authenticated access URL arrives.
-  if (normalizedMediaId.isNotEmpty && !hasSignature) {
+  // Fixed same-origin access URLs (expires_at null) have no Amz signature and
+  // must still render. Defer every other unsigned URL (S3, CloudFront, OSS)
+  // until access-urls returns a usable address.
+  if (shouldDeferUnsignedPrivateMediaUrl(
+        mediaId: mediaId,
+        normalizedUrl: normalizedUrl,
+      )) {
     return null;
   }
   return normalizedUrl;
@@ -1266,10 +1260,10 @@ Future<void> persistMessageItemsToIsarCache(
         final minSeq = seqs.reduce(math.min);
         final maxSeq = seqs.reduce(math.max);
         final existing = await IsarService.instance.isar.messageModels
+            .where()
+            .chatIdEqualToSeqBetween(entry.key, minSeq, maxSeq)
             .filter()
             .accountIdEqualTo(accountId)
-            .chatIdEqualTo(entry.key)
-            .seqBetween(minSeq, maxSeq)
             .findAll();
         for (final cached in existing) {
           final incomingId = incomingBySeq[cached.seq];
@@ -2208,6 +2202,11 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
   int _privateMediaRefreshEpoch = 0;
   Timer? _readReceiptTimer;
   int _pendingReadReceiptSeq = 0;
+  int _maxFlushedReadSeq = 0;
+  int get maxFlushedReadSeq => _maxFlushedReadSeq;
+  Timer? _webCacheDebounceTimer;
+  final Map<String, MessageItem> _pendingWebCacheMessages =
+      <String, MessageItem>{};
   final Map<String, api.Message> _pendingWebSocketMessages =
       <String, api.Message>{};
   Timer? _webSocketMessageBatchTimer;
@@ -2258,9 +2257,11 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     _persistenceBatcher = MessagePersistenceBatcher(_persistMessagesNow);
     _hasLoadedInitial = state.isNotEmpty;
     _setupWebSocketHandlers();
+    // Do not force-refresh every tick: fixed URLs have expires_at null and
+    // should stay cached. Only near-expiry/private signed URLs are re-fetched.
     _privateMediaRefreshTimer = Timer.periodic(
       const Duration(minutes: 5),
-      (_) => _schedulePrivateMediaRefresh(forceRefresh: true),
+      (_) => _schedulePrivateMediaRefresh(forceRefresh: false),
     );
     _schedulePrivateMediaRefresh();
   }
@@ -2489,6 +2490,9 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
         );
         return;
       }
+      // 先过滤非当前会话消息，避免后台保活的会话 Notifier 对其他群消息重复执行解析/E2EE解密。
+      final msgChatId = rawMsg['chat_id']?.toString() ?? '';
+      if (msgChatId != chatId) return;
       try {
         final message = await _chatService.parseIncomingMessage(
           Map<String, dynamic>.from(rawMsg),
@@ -2838,6 +2842,13 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     if (_pendingReadReceiptSeq > 0) {
       unawaited(_flushReadReceipt());
     }
+    _webCacheDebounceTimer?.cancel();
+    _webCacheDebounceTimer = null;
+    if (_pendingWebCacheMessages.isNotEmpty) {
+      final pending = _pendingWebCacheMessages.values.toList(growable: false);
+      _pendingWebCacheMessages.clear();
+      unawaited(_flushMessagesToWebCacheNow(pending));
+    }
     unawaited(_persistenceBatcher.close());
     _pendingSendGuard.dispose();
     for (final timer in _burnTimers.values) {
@@ -3039,13 +3050,15 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
       return;
     }
 
+    _maxFlushedReadSeq = 0;
     _rememberCurrentWindow();
     try {
       await IsarService.instance.isar.writeTxn(() async {
         await IsarService.instance.isar.messageModels
+            .where()
+            .chatIdEqualToAnyCreatedAt(chatId)
             .filter()
             .accountIdEqualTo(_currentUserId)
-            .chatIdEqualTo(chatId)
             .deleteAll();
       });
     } catch (e) {
@@ -3202,7 +3215,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     if (seq <= 0) return;
     final readableSeq = _latestReadableSeqBeforeLockedBurn(state, seq);
     _lockIncomingBurnMessagesUpToSeq(seq, readableSeq: readableSeq);
-    if (readableSeq <= 0) return;
+    if (readableSeq <= 0 || readableSeq <= _maxFlushedReadSeq) return;
     if (readableSeq > _pendingReadReceiptSeq) {
       _pendingReadReceiptSeq = readableSeq;
     }
@@ -3225,12 +3238,18 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
 
   Future<void> _flushReadReceipt() async {
     final seq = _pendingReadReceiptSeq;
-    if (seq <= 0) return;
+    if (seq <= 0 || seq <= _maxFlushedReadSeq) {
+      _pendingReadReceiptSeq = 0;
+      return;
+    }
     _pendingReadReceiptSeq = 0;
     // 会话角标不能等服务器回推未读数：回执一发出就同步本地角标，只保留回执之后到达的来信。
     _onReadReceiptFlushed?.call(unreadIncomingAfter(state, seq), seq);
     try {
       await _chatService.markAsRead(chatId, msgSeq: seq);
+      if (seq > _maxFlushedReadSeq) {
+        _maxFlushedReadSeq = seq;
+      }
     } catch (error) {
       debugPrint('[Message] Flush read receipt failed: $error');
     }
@@ -3738,10 +3757,10 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
       await _getBurnStateMap();
       final deletedIds = await _getDeletedMessageIds();
       final list = await IsarService.instance.isar.messageModels
+          .where(sort: Sort.desc)
+          .chatIdEqualToAnyCreatedAt(chatId)
           .filter()
           .accountIdEqualTo(_currentUserId)
-          .chatIdEqualTo(chatId)
-          .sortByCreatedAtDesc()
           .limit(50)
           .findAll();
       if (list.isEmpty || !mounted) return;
@@ -3843,6 +3862,24 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
   }
 
   Future<void> _saveMessagesToWebCache(List<MessageItem> messages) async {
+    if (messages.isEmpty || _currentUserId.isEmpty) return;
+    for (final msg in messages) {
+      if (msg.chatId == chatId && !msg.isDeleted) {
+        _pendingWebCacheMessages[msg.id] = msg;
+      }
+    }
+    if (_pendingWebCacheMessages.isEmpty) return;
+    _webCacheDebounceTimer?.cancel();
+    _webCacheDebounceTimer = Timer(const Duration(milliseconds: 600), () {
+      _webCacheDebounceTimer = null;
+      if (_pendingWebCacheMessages.isEmpty) return;
+      final batch = _pendingWebCacheMessages.values.toList(growable: false);
+      _pendingWebCacheMessages.clear();
+      unawaited(_flushMessagesToWebCacheNow(batch));
+    });
+  }
+
+  Future<void> _flushMessagesToWebCacheNow(List<MessageItem> messages) async {
     if (messages.isEmpty || _currentUserId.isEmpty) return;
     try {
       final deletedIds = await _getDeletedMessageIds();
@@ -6388,12 +6425,11 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
 
     try {
       await IsarService.instance.isar.writeTxn(() async {
-        // Remove the old local message record by id.
-        await IsarService.instance.isar.messageModels
-            .filter()
-            .accountIdEqualTo(_currentUserId)
-            .idEqualTo(oldId)
-            .deleteAll();
+        // Remove the old local message record by composite unique index.
+        await IsarService.instance.isar.messageModels.deleteByAccountIdId(
+          _currentUserId,
+          oldId,
+        );
       });
       // Write the updated message back to local storage.
       await _saveMessagesToLocal([newMsg]);
@@ -6425,11 +6461,10 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     // Remove the local message record from Isar as well.
     try {
       await IsarService.instance.isar.writeTxn(() async {
-        await IsarService.instance.isar.messageModels
-            .filter()
-            .accountIdEqualTo(_currentUserId)
-            .idEqualTo(messageId)
-            .deleteAll();
+        await IsarService.instance.isar.messageModels.deleteByAccountIdId(
+          _currentUserId,
+          messageId,
+        );
       });
     } catch (e) {
       debugPrint('[MessageProvider] Delete local message failed: $e');

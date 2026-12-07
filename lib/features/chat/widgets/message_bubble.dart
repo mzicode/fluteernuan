@@ -34,6 +34,7 @@ import '../../../core/constants/emoji_animations.dart';
 import '../../../core/services/api/api_client.dart'
     show ApiClient, ApiConfig, TokenStorage;
 import '../../../core/services/media_cache_manager.dart';
+import '../../../core/services/s3_direct_upload_service.dart';
 import '../../../core/services/android_file_open_service.dart';
 import '../../../core/services/notification_sound_service.dart';
 import '../../../core/services/voice_playback_audio_context.dart';

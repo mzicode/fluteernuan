@@ -212,11 +212,11 @@ extension _ChatDetailBuild on _ChatDetailPageState {
                         behavior: HitTestBehavior.translucent,
                         // Consumer 隔离：只有消息列表区域随消息变化 rebuild
                         child: Consumer(
-                          builder: (context, ref, _) {
-                            final messages = ref.watch(
+                          builder: (context, listRef, _) {
+                            final messages = listRef.watch(
                               messageListProvider(widget.chatId),
                             );
-                            final messageNotifier = ref.read(
+                            final messageNotifier = listRef.read(
                               messageListProvider(widget.chatId).notifier,
                             );
                             if (messages.isEmpty &&
@@ -225,23 +225,37 @@ extension _ChatDetailBuild on _ChatDetailPageState {
                             }
                             return messages.isEmpty
                                 ? this._buildEmptyChat()
-                                : this._buildMessageList(messages, isDark);
+                                : this._buildMessageList(
+                                    listRef,
+                                    messages,
+                                    isDark,
+                                  );
                           },
                         ),
                       ),
                     ),
                   ),
 
-                  // 输入区域 或 选择模式操作栏
-                  if (_isSelectionMode)
-                    this._buildSelectionActionBar(isDark)
-                  else if (_isRecordingVoice)
-                    VoiceRecordOverlay(
-                      onSend: this._stopVoiceRecord,
-                      onCancel: this._cancelVoiceRecord,
-                    )
-                  else
-                    this._buildInputArea(isDark),
+                  // 输入区域 或 选择模式操作栏（独立 Consumer + RepaintBoundary，隔离权限/禁言/设置监听）
+                  RepaintBoundary(
+                    child: Consumer(
+                      builder: (context, inputRef, _) {
+                        if (_isSelectionMode) {
+                          return this._buildSelectionActionBar(
+                            inputRef,
+                            isDark,
+                          );
+                        }
+                        if (_isRecordingVoice) {
+                          return VoiceRecordOverlay(
+                            onSend: this._stopVoiceRecord,
+                            onCancel: this._cancelVoiceRecord,
+                          );
+                        }
+                        return this._buildInputArea(inputRef, isDark);
+                      },
+                    ),
+                  ),
                 ],
               ),
             ),

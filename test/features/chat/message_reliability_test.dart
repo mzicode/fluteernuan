@@ -131,6 +131,34 @@ void main() {
     expect(item.mediaUrl, 'https://cdn.example.com/image.jpg');
   });
 
+  test('fixed same-origin access URL with media_id is immediately displayable', () {
+    final message = api.Message.fromJson({
+      'msg_id': 'msg-fixed',
+      'chat_id': 'chat-1',
+      'seq': 4,
+      'sender_id': 'user-2',
+      'sender_name': 'User 2',
+      'type': 2,
+      'content': {
+        'media': {
+          'media_id': 'fixed-media-id',
+          'url':
+              'https://web.cybndo.com/api/v1/media/file/fixed-media-id.jpg?x=1',
+          'size': 10,
+          'mime_type': 'image/jpeg',
+        },
+      },
+      'created_at': '2026-07-27T00:00:00Z',
+    });
+
+    final item = MessageItem.fromApiMessage(message, 'user-1');
+
+    expect(
+      item.mediaUrl,
+      'https://web.cybndo.com/api/v1/media/file/fixed-media-id.jpg?x=1',
+    );
+  });
+
   test('unsigned CloudFront media waits for its authenticated access URL', () {
     final message = api.Message.fromJson({
       'msg_id': 'msg-cloudfront',

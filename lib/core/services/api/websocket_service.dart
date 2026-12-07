@@ -7,7 +7,7 @@ import 'dart:math' show Random;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart'
-    show debugPrint, kIsWeb, visibleForTesting;
+    show debugPrint, kDebugMode, kIsWeb, visibleForTesting;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:universal_io/io.dart' show HttpClient, Platform;
@@ -1514,7 +1514,9 @@ class WebSocketService extends StateNotifier<WSConnectionState>
         return;
       }
 
-      debugPrint('[WS] Received: $type');
+      if (kDebugMode) {
+        debugPrint('[WS] Received: $type');
+      }
 
       // 构建消息对象
       final message = WSMessage(
@@ -1532,7 +1534,9 @@ class WebSocketService extends StateNotifier<WSConnectionState>
       // 注意：创建副本以防止遍历时被修改导致并发修改异常
       if (_handlers.containsKey(type)) {
         final handlerList = List<Function(dynamic)>.from(_handlers[type]!);
-        debugPrint('[WS] Dispatching $type to ${handlerList.length} handlers');
+        if (kDebugMode) {
+          debugPrint('[WS] Dispatching $type to ${handlerList.length} handlers');
+        }
         for (final handler in handlerList) {
           try {
             handler(json);

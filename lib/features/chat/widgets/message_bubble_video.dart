@@ -140,12 +140,18 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
         false;
   }
 
+  bool _hasUsableRemoteAccess(String? rawUrl) {
+    final url = rawUrl?.trim() ?? '';
+    if (url.isEmpty) return false;
+    return _hasAccessSignature(url) || isFixedSameOriginMediaAccessUrl(url);
+  }
+
   bool _privateVideoNeedsAccess(MessageItem message) {
     if (_hasLocalVideo(message)) return false;
     final mediaId = message.mediaId?.trim() ?? '';
     if (mediaId.isEmpty) return _urlUnusable(message.mediaUrl);
     return _urlUnusable(message.mediaUrl) ||
-        !_hasAccessSignature(message.mediaUrl);
+        !_hasUsableRemoteAccess(message.mediaUrl);
   }
 
   bool _needsPrivateAccess(MessageItem message) {
@@ -156,7 +162,7 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
         mediaId.isNotEmpty && _privateVideoNeedsAccess(message);
     final thumbnailMissing = thumbnailMediaId.isNotEmpty &&
         (_urlUnusable(message.thumbnail) ||
-            !_hasAccessSignature(message.thumbnail));
+            !_hasUsableRemoteAccess(message.thumbnail));
     return videoMissing || thumbnailMissing;
   }
 

@@ -981,9 +981,19 @@ class _MeetingPageState extends ConsumerState<MeetingPage> {
       return;
     }
 
-    List<chat_api.ChatMember> members;
+    const pageSize = 50;
+    final chatService = ref.read(chat_api.chatServiceProvider);
+    List<chat_api.ChatMember> firstPage;
     try {
-      members = await ref.read(chatMembersProvider(chatId).future);
+      final resp = await chatService.getMembers(
+        chatId,
+        page: 1,
+        pageSize: pageSize,
+      );
+      if (!resp.isSuccess || resp.data == null) {
+        throw Exception(resp.message);
+      }
+      firstPage = resp.data!;
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -1009,13 +1019,14 @@ class _MeetingPageState extends ConsumerState<MeetingPage> {
           in meetingDetail?.participants ?? const <MeetingParticipant>[])
         p.userId,
     };
-    final candidates = members
+    final candidates = firstPage
         .where((m) => m.userId.isNotEmpty)
         .where((m) => m.userId != _currentUserId)
         .where((m) => !existed.contains(m.userId))
         .toList();
+    final initialHasMore = firstPage.length >= pageSize;
 
-    if (candidates.isEmpty) {
+    if (candidates.isEmpty && !initialHasMore) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1031,7 +1042,12 @@ class _MeetingPageState extends ConsumerState<MeetingPage> {
       return;
     }
 
-    final invitees = await _showInviteMembersPickerCompact(candidates);
+    final invitees = await _showInviteMembersPickerCompact(
+      chatId: chatId,
+      initialMembers: candidates,
+      initialHasMore: initialHasMore,
+      existedUserIds: existed,
+    );
     if (!mounted || invitees == null || invitees.isEmpty) return;
 
     setState(() => _isActioning = true);
@@ -1078,12 +1094,74 @@ class _MeetingPageState extends ConsumerState<MeetingPage> {
     await _loadMeetingDetail(silent: true);
   }
 
-  Future<List<String>?> _showInviteMembersPickerCompact(
-    List<chat_api.ChatMember> members,
-  ) async {
+  Future<List<String>?> _showInviteMembersPickerCompact({
+    required String chatId,
+    required List<chat_api.ChatMember> initialMembers,
+    required bool initialHasMore,
+    required Set<String> existedUserIds,
+  }) async {
+    const pageSize = 50;
+    final chatService = ref.read(chat_api.chatServiceProvider);
+    final members = List<chat_api.ChatMember>.from(initialMembers);
+    var hasMore = initialHasMore;
+    var currentPage = 1;
+    var isLoadingMore = false;
+    var isSearchingRemote = false;
+    var searchSeq = 0;
+    List<chat_api.ChatMember>? remoteSearchResults;
     final selectedIds = <String>{};
     final searchController = TextEditingController();
+    final listScrollController = ScrollController();
+    Timer? searchDebounceTimer;
     String keyword = '';
+    StateSetter? activeSheetSetter;
+    var sheetDisposed = false;
+
+    Future<void> loadNextPage() async {
+      if (sheetDisposed || isLoadingMore || !hasMore || keyword.trim().isNotEmpty) {
+        return;
+      }
+      isLoadingMore = true;
+      activeSheetSetter?.call(() {});
+      final nextPage = currentPage + 1;
+      try {
+        final resp = await chatService.getMembers(
+          chatId,
+          page: nextPage,
+          pageSize: pageSize,
+        );
+        if (sheetDisposed) return;
+        final pageItems = resp.isSuccess
+            ? (resp.data ?? const <chat_api.ChatMember>[])
+            : const <chat_api.ChatMember>[];
+        final seen = members.map((m) => m.userId).toSet();
+        for (final item in pageItems) {
+          if (item.userId.isNotEmpty &&
+              item.userId != _currentUserId &&
+              !existedUserIds.contains(item.userId) &&
+              seen.add(item.userId)) {
+            members.add(item);
+          }
+        }
+        currentPage = nextPage;
+        hasMore = pageItems.length >= pageSize;
+      } catch (_) {
+        // Ignore transient pagination errors; user can scroll again.
+      } finally {
+        isLoadingMore = false;
+        if (!sheetDisposed) {
+          activeSheetSetter?.call(() {});
+        }
+      }
+    }
+
+    listScrollController.addListener(() {
+      if (!listScrollController.hasClients) return;
+      final pos = listScrollController.position;
+      if (pos.pixels >= pos.maxScrollExtent - 180) {
+        unawaited(loadNextPage());
+      }
+    });
 
     final result = await showModalBottomSheet<List<String>>(
       context: context,
@@ -1097,17 +1175,19 @@ class _MeetingPageState extends ConsumerState<MeetingPage> {
 
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
+            activeSheetSetter = setSheetState;
             final query = keyword.trim().toLowerCase();
             final filtered = query.isEmpty
                 ? members
-                : members.where((m) {
-                    final displayName = m.displayName.toLowerCase();
-                    final username = m.username.toLowerCase();
-                    final userId = m.userId.toLowerCase();
-                    return displayName.contains(query) ||
-                        username.contains(query) ||
-                        userId.contains(query);
-                  }).toList();
+                : (remoteSearchResults ??
+                    members.where((m) {
+                      final displayName = m.displayName.toLowerCase();
+                      final username = m.username.toLowerCase();
+                      final userId = m.userId.toLowerCase();
+                      return displayName.contains(query) ||
+                          username.contains(query) ||
+                          userId.contains(query);
+                    }).toList());
 
             return Padding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + bottomInset),
@@ -1175,9 +1255,49 @@ class _MeetingPageState extends ConsumerState<MeetingPage> {
                         ),
                       ),
                       onChanged: (value) {
+                        searchDebounceTimer?.cancel();
+                        final trimmed = value.trim();
                         setSheetState(() {
                           keyword = value;
+                          if (trimmed.isEmpty) {
+                            remoteSearchResults = null;
+                            isSearchingRemote = false;
+                          } else {
+                            isSearchingRemote = true;
+                          }
                         });
+                        if (trimmed.isEmpty) return;
+                        final seq = ++searchSeq;
+                        searchDebounceTimer = Timer(
+                          const Duration(milliseconds: 250),
+                          () async {
+                            try {
+                              final resp = await chatService.searchMembers(
+                                chatId,
+                                trimmed,
+                                page: 1,
+                                pageSize: pageSize,
+                              );
+                              if (sheetDisposed || seq != searchSeq) return;
+                              final found = resp.isSuccess
+                                  ? (resp.data ?? const <chat_api.ChatMember>[])
+                                      .where((m) => m.userId.isNotEmpty)
+                                      .where((m) => m.userId != _currentUserId)
+                                      .where(
+                                        (m) => !existedUserIds.contains(m.userId),
+                                      )
+                                      .toList()
+                                  : const <chat_api.ChatMember>[];
+                              setSheetState(() {
+                                remoteSearchResults = found;
+                                isSearchingRemote = false;
+                              });
+                            } catch (_) {
+                              if (sheetDisposed || seq != searchSeq) return;
+                              setSheetState(() => isSearchingRemote = false);
+                            }
+                          },
+                        );
                       },
                     ),
                     const SizedBox(height: 12),
@@ -1186,9 +1306,9 @@ class _MeetingPageState extends ConsumerState<MeetingPage> {
                         _buildSheetTag(
                           text: _meetingText(
                             context,
-                            zhCN: '可选 ${members.length} 人',
-                            zhTW: '可選 ${members.length} 人',
-                            en: '${members.length} available',
+                            zhCN: '可选 ${members.length}${hasMore ? '+' : ''} 人',
+                            zhTW: '可選 ${members.length}${hasMore ? '+' : ''} 人',
+                            en: '${members.length}${hasMore ? '+' : ''} available',
                           ),
                           isDark: isDark,
                         ),
@@ -1206,27 +1326,47 @@ class _MeetingPageState extends ConsumerState<MeetingPage> {
                     ),
                     const SizedBox(height: 12),
                     Expanded(
-                      child: filtered.isEmpty
-                          ? Center(
-                              child: Text(
-                                _meetingText(
-                                  context,
-                                  zhCN: '未找到可邀请成员',
-                                  zhTW: '找不到可邀請成員',
-                                  en: 'No members available to invite',
-                                ),
-                                style: TextStyle(
-                                  color:
-                                      isDark ? Colors.white70 : Colors.black54,
-                                ),
-                              ),
-                            )
-                          : ListView.separated(
-                              itemCount: filtered.length,
-                              separatorBuilder: (_, __) =>
-                                  const SizedBox(height: 8),
-                              itemBuilder: (_, index) {
-                                final member = filtered[index];
+                      child: isSearchingRemote && filtered.isEmpty
+                          ? const Center(child: CircularProgressIndicator())
+                          : filtered.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    _meetingText(
+                                      context,
+                                      zhCN: '未找到可邀请成员',
+                                      zhTW: '找不到可邀請成員',
+                                      en: 'No members available to invite',
+                                    ),
+                                    style: TextStyle(
+                                      color: isDark
+                                          ? Colors.white70
+                                          : Colors.black54,
+                                    ),
+                                  ),
+                                )
+                              : ListView.separated(
+                                  controller: listScrollController,
+                                  itemCount: filtered.length +
+                                      (isLoadingMore && query.isEmpty ? 1 : 0),
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(height: 8),
+                                  itemBuilder: (_, index) {
+                                    if (index >= filtered.length) {
+                                      return const Padding(
+                                        padding:
+                                            EdgeInsets.symmetric(vertical: 12),
+                                        child: Center(
+                                          child: SizedBox(
+                                            width: 20,
+                                            height: 20,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                    final member = filtered[index];
                                 final checked = selectedIds.contains(
                                   member.userId,
                                 );
@@ -1388,6 +1528,9 @@ class _MeetingPageState extends ConsumerState<MeetingPage> {
       },
     );
 
+    sheetDisposed = true;
+    searchDebounceTimer?.cancel();
+    listScrollController.dispose();
     searchController.dispose();
     return result;
   }

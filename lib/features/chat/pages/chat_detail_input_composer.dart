@@ -6,18 +6,33 @@ part of 'chat_detail_page.dart';
 extension _ChatDetailInputComposer on _ChatDetailPageState {
   // 流程逻辑：`_buildInputWithPreview` 根据输入状态生成页面片段或触发回调，交互副作用由页面状态边界统一处理。
   /// 构建带回复/编辑预览的输入区域
-  Widget _buildInputWithPreview(bool isDark) {
-    final messageSettings = ref.watch(messageSettingsProvider);
-    final systemSettings =
-        ref.watch(systemSettingsProvider).valueOrNull ?? const SystemSettings();
+  Widget _buildInputWithPreview(WidgetRef watchRef, bool isDark) {
+    final messageSettings = watchRef.watch(messageSettingsProvider);
+    final systemSettings = watchRef.watch(systemSettingsProvider).valueOrNull ??
+        const SystemSettings();
     final burnAfterReadAllowed = systemSettings.burnAfterReadEnabled;
     final hasAttachmentActions = _hasAvailableAttachmentAction(systemSettings);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // @ 提及成员选择面板（群聊/频道）
-        if (_mentionQuery != null && widget.chatType != ChatType.private)
-          this._buildMentionPicker(isDark),
+        // @ 提及成员选择面板（群聊/频道）：局部监听 _mentionQueryNotifier，避免按键触发整页 setState
+        if (widget.chatType != ChatType.private)
+          ValueListenableBuilder<String?>(
+            valueListenable: _mentionQueryNotifier,
+            builder: (context, activeMentionQuery, _) {
+              if (activeMentionQuery == null) {
+                return const SizedBox.shrink();
+              }
+              return Consumer(
+                builder: (context, mentionRef, _) =>
+                    this._buildMentionPicker(
+                  mentionRef,
+                  isDark,
+                  query: activeMentionQuery,
+                ),
+              );
+            },
+          ),
 
         // 待发送图片预览面板
         if (_pendingImages.isNotEmpty) _buildPendingImagesPanel(isDark),
@@ -74,7 +89,7 @@ extension _ChatDetailInputComposer on _ChatDetailPageState {
           alignment: Alignment.topCenter,
           clipBehavior: Clip.hardEdge,
           child: hasAttachmentActions && _showAttachmentPickerState
-              ? this._buildInlineAttachmentOptions()
+              ? this._buildInlineAttachmentOptions(watchRef)
               : const SizedBox(width: double.infinity),
         ),
       ],

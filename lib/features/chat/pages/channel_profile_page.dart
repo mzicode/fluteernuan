@@ -1,5 +1,6 @@
 // 文件用途：实现 ChannelProfilePage 页面及其交互流程，属于聊天与消息。
 // 核心逻辑：维护 ChannelProfilePage 页面状态，响应用户操作并调用 Provider/Service；同时处理加载、成功、失败和返回导航。
+import 'dart:async';
 import 'package:universal_io/io.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -324,13 +325,12 @@ class _ChannelProfilePageState extends ConsumerState<ChannelProfilePage> {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
               child: Consumer(
                 builder: (context, ref, _) {
-                  // 获取当前频道的静音状态
-                  final chatListState = ref.watch(chatListProvider);
-                  final allChats = chatListState.allChats;
-                  final currentChat = allChats
-                      .where((c) => c.id == widget.channelId)
-                      .firstOrNull;
-                  final isMuted = currentChat?.isMuted ?? false;
+                  // 获取当前频道的静音状态（仅订阅该频道静音字段，避免其他会话消息触发重建）
+                  final isMuted = ref.watch(
+                    chatListProvider.select(
+                      (s) => s.isChatMuted(widget.channelId),
+                    ),
+                  );
 
                   return Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -2555,19 +2555,161 @@ class _SubscriberListPage extends ConsumerStatefulWidget {
 }
 
 class _SubscriberListPageState extends ConsumerState<_SubscriberListPage> {
+  static const int _pageSize = 50;
   final _searchController = TextEditingController();
+  final _scrollController = ScrollController();
+  Timer? _searchDebounceTimer;
   String _searchQuery = '';
+  List<api.ChatMember> _members = const [];
+  List<api.ChatMember>? _searchResults;
+  int _currentPage = 1;
+  bool _hasMore = true;
+  bool _isInitialLoading = true;
+  bool _isLoadingMore = false;
+  bool _isSearching = false;
+  bool _hasLoadError = false;
+  int _searchRequestSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+    unawaited(_loadInitialPage());
+  }
 
   @override
   void dispose() {
+    _searchDebounceTimer?.cancel();
+    _scrollController
+      ..removeListener(_onScroll)
+      ..dispose();
     _searchController.dispose();
     super.dispose();
   }
 
+  void _onScroll() {
+    if (_searchQuery.isNotEmpty ||
+        !_hasMore ||
+        _isLoadingMore ||
+        _isInitialLoading ||
+        !_scrollController.hasClients) {
+      return;
+    }
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 200) {
+      unawaited(_loadNextPage());
+    }
+  }
+
+  Future<void> _loadInitialPage() async {
+    setState(() {
+      _isInitialLoading = true;
+      _hasLoadError = false;
+    });
+    try {
+      final resp = await ref.read(api.chatServiceProvider).getMembers(
+            widget.channelId,
+            page: 1,
+            pageSize: _pageSize,
+          );
+      if (!mounted) return;
+      if (resp.isSuccess && resp.data != null) {
+        final list = resp.data!;
+        setState(() {
+          _members = list;
+          _currentPage = 1;
+          _hasMore = list.length >= _pageSize;
+          _isInitialLoading = false;
+        });
+      } else {
+        setState(() {
+          _hasLoadError = true;
+          _isInitialLoading = false;
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _hasLoadError = true;
+        _isInitialLoading = false;
+      });
+    }
+  }
+
+  Future<void> _loadNextPage() async {
+    if (_isLoadingMore || !_hasMore) return;
+    setState(() => _isLoadingMore = true);
+    final nextPage = _currentPage + 1;
+    try {
+      final resp = await ref.read(api.chatServiceProvider).getMembers(
+            widget.channelId,
+            page: nextPage,
+            pageSize: _pageSize,
+          );
+      if (!mounted) return;
+      final incoming = resp.isSuccess ? (resp.data ?? const []) : const <api.ChatMember>[];
+      final existingIds = _members.map((m) => m.userId).toSet();
+      final merged = [
+        ..._members,
+        ...incoming.where((m) => existingIds.add(m.userId)),
+      ];
+      setState(() {
+        _members = merged;
+        _currentPage = nextPage;
+        _hasMore = incoming.length >= _pageSize;
+        _isLoadingMore = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isLoadingMore = false);
+    }
+  }
+
+  void _onSearchChanged(String raw) {
+    final trimmed = raw.trim();
+    _searchDebounceTimer?.cancel();
+    setState(() {
+      _searchQuery = trimmed.toLowerCase();
+      if (trimmed.isEmpty) {
+        _searchResults = null;
+        _isSearching = false;
+      } else {
+        _isSearching = true;
+      }
+    });
+    if (trimmed.isEmpty) return;
+
+    final reqSeq = ++_searchRequestSeq;
+    _searchDebounceTimer = Timer(const Duration(milliseconds: 250), () async {
+      try {
+        final resp = await ref.read(api.chatServiceProvider).searchMembers(
+              widget.channelId,
+              trimmed,
+              page: 1,
+              pageSize: _pageSize,
+            );
+        if (!mounted || reqSeq != _searchRequestSeq) return;
+        setState(() {
+          _searchResults = resp.isSuccess ? (resp.data ?? const []) : const [];
+          _isSearching = false;
+        });
+      } catch (_) {
+        if (!mounted || reqSeq != _searchRequestSeq) return;
+        setState(() => _isSearching = false);
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final membersAsync = ref.watch(chatMembersProvider(widget.channelId));
+    final filteredMembers = _searchQuery.isEmpty
+        ? _members
+        : (_searchResults ??
+            _members
+                .where((m) =>
+                    m.displayName.toLowerCase().contains(_searchQuery) ||
+                    m.username.toLowerCase().contains(_searchQuery))
+                .toList());
 
     return Scaffold(
       backgroundColor: AppColors.backgroundFor(context),
@@ -2619,179 +2761,215 @@ class _SubscriberListPageState extends ConsumerState<_SubscriberListPage> {
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               ),
-              onChanged: (value) =>
-                  setState(() => _searchQuery = value.toLowerCase()),
+              onChanged: _onSearchChanged,
             ),
           ),
 
-          // 订阅者列表
+          // 订阅者列表（分页加载 + 搜索防抖，避免万人频道全量拉取卡顿）
           Expanded(
-            child: membersAsync.when(
-              data: (members) {
-                final filteredMembers = _searchQuery.isEmpty
-                    ? members
-                    : members
-                        .where((m) =>
-                            (m.nickname?.toLowerCase().contains(_searchQuery) ??
-                                false) ||
-                            (m.username?.toLowerCase().contains(_searchQuery) ??
-                                false))
-                        .toList();
-
-                if (filteredMembers.isEmpty) {
-                  return Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.people_outline,
-                            size: 64, color: Colors.grey),
-                        const SizedBox(height: 16),
-                        Text(
-                          _searchQuery.isEmpty
-                              ? _channelProfileText(
-                                  context,
-                                  zhCN: '暂无订阅者',
-                                  zhTW: '暫無訂閱者',
-                                  en: 'No subscribers',
-                                )
-                              : _channelProfileText(
-                                  context,
-                                  zhCN: '未找到匹配的订阅者',
-                                  zhTW: '未找到匹配的訂閱者',
-                                  en: 'No matching subscribers found',
-                                ),
-                          style: TextStyle(fontSize: 17, color: Colors.grey),
-                        ),
-                      ],
-                    ),
-                  );
-                }
-
-                return ListView.builder(
-                  itemCount: filteredMembers.length,
-                  itemBuilder: (context, index) {
-                    final member = filteredMembers[index];
-                    final fallbackMemberName = _channelProfileText(
-                      context,
-                      zhCN: '用户',
-                      zhTW: '用戶',
-                      en: 'User',
-                    );
-                    final displayName = member.nickname ??
-                        member.username ??
-                        fallbackMemberName;
-                    return Container(
-                      margin: EdgeInsets.only(
-                        left: 16,
-                        right: 16,
-                        top: index == 0 ? 8 : 0,
-                        bottom: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.cardFor(context),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: ListTile(
-                        leading: AvatarWidget(
-                          avatar: member.avatar,
-                          name: displayName,
-                          size: 44,
-                        ),
-                        title: Row(
+            child: _isInitialLoading
+                ? const Center(child: CircularProgressIndicator())
+                : _hasLoadError
+                    ? Center(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Flexible(
-                              child: Text(
-                                displayName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w500,
-                                  color: AppColors.textPrimaryFor(context),
-                                ),
+                            const Icon(
+                              Icons.error_outline,
+                              size: 64,
+                              color: Colors.grey,
+                            ),
+                            const SizedBox(height: 16),
+                            Text(
+                              _channelProfileText(
+                                context,
+                                zhCN: '加载失败',
+                                zhTW: '載入失敗',
+                                en: 'Load failed',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 17,
+                                color: Colors.grey,
                               ),
                             ),
-                            if (member.vipVisible) ...[
-                              const SizedBox(width: 5),
-                              VipBadge(
-                                level: member.vipLevel,
-                                text: member.vipBadge,
-                                iconUrl: member.vipBadgeIcon,
-                                height: 18,
-                                compact: true,
-                              ),
-                            ],
                           ],
                         ),
-                        subtitle: member.username != null
-                            ? Text(
-                                '@${member.username}',
-                                style: TextStyle(
-                                  color: AppColors.textTertiaryFor(context),
-                                  fontSize: 13,
+                      )
+                    : _isSearching && filteredMembers.isEmpty
+                        ? const Center(child: CircularProgressIndicator())
+                        : filteredMembers.isEmpty
+                            ? Center(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    const Icon(
+                                      Icons.people_outline,
+                                      size: 64,
+                                      color: Colors.grey,
+                                    ),
+                                    const SizedBox(height: 16),
+                                    Text(
+                                      _searchQuery.isEmpty
+                                          ? _channelProfileText(
+                                              context,
+                                              zhCN: '暂无订阅者',
+                                              zhTW: '暫無訂閱者',
+                                              en: 'No subscribers',
+                                            )
+                                          : _channelProfileText(
+                                              context,
+                                              zhCN: '未找到匹配的订阅者',
+                                              zhTW: '未找到匹配的訂閱者',
+                                              en: 'No matching subscribers found',
+                                            ),
+                                      style: const TextStyle(
+                                        fontSize: 17,
+                                        color: Colors.grey,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               )
-                            : null,
-                        trailing: member.role >= 2
-                            ? Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: AppColors.primaryWithOpacity(
-                                      context, 0.12),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  member.role == 3
-                                      ? _channelProfileText(
-                                          context,
-                                          zhCN: '创建者',
-                                          zhTW: '建立者',
-                                          en: 'Owner',
-                                        )
-                                      : _channelProfileText(
-                                          context,
-                                          zhCN: '管理员',
-                                          zhTW: '管理員',
-                                          en: 'Admin',
+                            : ListView.builder(
+                                controller: _scrollController,
+                                itemCount: filteredMembers.length +
+                                    (_isLoadingMore && _searchQuery.isEmpty
+                                        ? 1
+                                        : 0),
+                                itemBuilder: (context, index) {
+                                  if (index >= filteredMembers.length) {
+                                    return const Padding(
+                                      padding:
+                                          EdgeInsets.symmetric(vertical: 16),
+                                      child: Center(
+                                        child: SizedBox(
+                                          width: 22,
+                                          height: 22,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
                                         ),
-                                  style: TextStyle(
-                                    color: AppColors.linkFor(context),
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              )
-                            : null,
-                        onTap: () {
-                          // 跳转到用户资料页
-                          context.push(
-                              '/user/${member.userId}?name=${Uri.encodeComponent(displayName)}');
-                        },
-                      ),
-                    );
-                  },
-                );
-              },
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (err, _) => Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.error_outline, size: 64, color: Colors.grey),
-                    const SizedBox(height: 16),
-                    Text(
-                      _channelProfileText(
-                        context,
-                        zhCN: '加载失败',
-                        zhTW: '載入失敗',
-                        en: 'Load failed',
-                      ),
-                      style: const TextStyle(fontSize: 17, color: Colors.grey),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+                                      ),
+                                    );
+                                  }
+                                  final member = filteredMembers[index];
+                                  final fallbackMemberName =
+                                      _channelProfileText(
+                                    context,
+                                    zhCN: '用户',
+                                    zhTW: '用戶',
+                                    en: 'User',
+                                  );
+                                  final displayName =
+                                      member.nickname.isNotEmpty
+                                          ? member.nickname
+                                          : (member.username.isNotEmpty
+                                              ? member.username
+                                              : fallbackMemberName);
+                                  return Container(
+                                    margin: EdgeInsets.only(
+                                      left: 16,
+                                      right: 16,
+                                      top: index == 0 ? 8 : 0,
+                                      bottom: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.cardFor(context),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: ListTile(
+                                      leading: AvatarWidget(
+                                        avatar: member.avatar,
+                                        name: displayName,
+                                        size: 44,
+                                      ),
+                                      title: Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              displayName,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w500,
+                                                color: AppColors.textPrimaryFor(
+                                                  context,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          if (member.vipVisible) ...[
+                                            const SizedBox(width: 5),
+                                            VipBadge(
+                                              level: member.vipLevel,
+                                              text: member.vipBadge,
+                                              iconUrl: member.vipBadgeIcon,
+                                              height: 18,
+                                              compact: true,
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                      subtitle: member.username.isNotEmpty
+                                          ? Text(
+                                              '@${member.username}',
+                                              style: TextStyle(
+                                                color:
+                                                    AppColors.textTertiaryFor(
+                                                  context,
+                                                ),
+                                                fontSize: 13,
+                                              ),
+                                            )
+                                          : null,
+                                      trailing: member.role >= 2
+                                          ? Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 4,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    AppColors.primaryWithOpacity(
+                                                  context,
+                                                  0.12,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                              ),
+                                              child: Text(
+                                                member.role == 3
+                                                    ? _channelProfileText(
+                                                        context,
+                                                        zhCN: '创建者',
+                                                        zhTW: '建立者',
+                                                        en: 'Owner',
+                                                      )
+                                                    : _channelProfileText(
+                                                        context,
+                                                        zhCN: '管理员',
+                                                        zhTW: '管理員',
+                                                        en: 'Admin',
+                                                      ),
+                                                style: TextStyle(
+                                                  color:
+                                                      AppColors.linkFor(context),
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                              ),
+                                            )
+                                          : null,
+                                      onTap: () {
+                                        context.push(
+                                          '/user/${member.userId}?name=${Uri.encodeComponent(displayName)}',
+                                        );
+                                      },
+                                    ),
+                                  );
+                                },
+                              ),
           ),
         ],
       ),

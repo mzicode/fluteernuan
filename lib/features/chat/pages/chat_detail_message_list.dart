@@ -5,25 +5,48 @@ part of 'chat_detail_page.dart';
 // 关键声明：chat detail message list 是页面入口，负责组装局部状态、监听用户操作并把副作用交给 Provider/Service。
 extension _ChatDetailMessageList on _ChatDetailPageState {
   // 流程逻辑：`_buildMessageList` 根据输入状态生成页面片段或触发回调，交互副作用由页面状态边界统一处理。
-  Widget _buildMessageList(List<MessageItem> messages, bool isDark) {
-    // 性能优化：bubbleColors 在 ListView 外层一次性获取，避免每个 item 都 watch
-    final bubbleColors = ref.watch(bubbleColorProvider);
-    final messageSettings = ref.watch(messageSettingsProvider);
+  Widget _buildMessageList(
+    WidgetRef watchRef,
+    List<MessageItem> messages,
+    bool isDark,
+  ) {
+    // 性能优化：全部 watch 绑定到消息列表 Consumer 的 watchRef，杜绝向上污染整页 _ChatDetailPageState
+    final bubbleColors = watchRef.watch(bubbleColorProvider);
+    final messageSettings = watchRef.watch(messageSettingsProvider);
     final contactDisplayNames = this._buildContactDisplayNameMap(
-      ref.watch(contactListProvider),
+      watchRef.watch(contactListProvider),
     );
-    final chatDetail = ref.watch(chatDetailProvider(widget.chatId)).valueOrNull;
-    final officialUsers = ref.watch(officialUsersProvider).valueOrNull ?? {};
+    final chatDetail =
+        watchRef.watch(chatDetailProvider(widget.chatId)).valueOrNull;
+    final officialUsers =
+        watchRef.watch(officialUsersProvider).valueOrNull ?? {};
+    final messageNotifier =
+        watchRef.read(messageListProvider(widget.chatId).notifier);
+    final maxFlushedReadSeq = messageNotifier.maxFlushedReadSeq;
     final canOpenMemberProfile =
         widget.chatType != ChatType.group || (chatDetail?.myRole ?? 0) >= 2;
-    final visibleMessages = _visibleChatMessages(messages);
-    final displayItems = _buildMessageDisplayItems(visibleMessages);
-    final voicePlaylist = visibleMessages
-        .where(
-          (message) =>
-              message.type == MessageItemType.voice && !message.isDeleted,
-        )
-        .toList(growable: false);
+    List<MessageItem> visibleMessages;
+    List<_MessageDisplayItem> displayItems;
+    List<MessageItem> voicePlaylist;
+    if (identical(messages, _cachedMessagesRef)) {
+      visibleMessages = _cachedVisibleMessages;
+      displayItems = _cachedDisplayItems;
+      voicePlaylist = _cachedVoicePlaylist;
+    } else {
+      visibleMessages = _visibleChatMessages(messages);
+      displayItems = _buildMessageDisplayItems(visibleMessages);
+      voicePlaylist = visibleMessages
+          .where(
+            (message) =>
+                message.type == MessageItemType.voice && !message.isDeleted,
+          )
+          .toList(growable: false);
+      _cachedMessagesRef = messages;
+      _cachedVisibleMessages = visibleMessages;
+      _cachedDisplayItems = displayItems;
+      _cachedVoicePlaylist = voicePlaylist;
+      _pruneStaleMessageKeys(displayItems);
+    }
 
     return NotificationListener<ScrollStartNotification>(
       onNotification: (notification) {
@@ -193,6 +216,26 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
             ],
           );
 
+          final rowMessages = entry.isAlbum ? albumMessages : [message];
+          var highestIncomingSeq = 0;
+          var hasIncomingBurn = false;
+          for (final item in rowMessages) {
+            if (!item.isOutgoing) {
+              if (item.seq > highestIncomingSeq) {
+                highestIncomingSeq = item.seq;
+              }
+              if (item.burnAfterRead) {
+                hasIncomingBurn = true;
+              }
+            }
+          }
+          // 仅对“尚未回执确认的新来信”或“阅后即焚来信”挂载 VisibilityDetector，避免滑动历史消息时每帧遍历百余个 RenderBox
+          final needsExposureTracking = highestIncomingSeq > 0 &&
+              (highestIncomingSeq > maxFlushedReadSeq || hasIncomingBurn);
+          if (!needsExposureTracking) {
+            return row;
+          }
+
           return VisibilityDetector(
             key: ValueKey('message_read_${widget.chatId}_$visibilityId'),
             onVisibilityChanged: (info) =>
@@ -202,6 +245,27 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
         },
       ),
     );
+  }
+
+  void _pruneStaleMessageKeys(List<_MessageDisplayItem> displayItems) {
+    if (_messageKeys.length <= displayItems.length * 3 + 64) {
+      return;
+    }
+    final activeIds = <String>{};
+    for (final entry in displayItems) {
+      final message = entry.message;
+      if (entry.isAlbum) {
+        activeIds.add(
+          'album_${message.mediaGroupId}_${entry.albumMessages.length}',
+        );
+        for (final albumMsg in entry.albumMessages) {
+          activeIds.add(albumMsg.id);
+        }
+      } else {
+        activeIds.add(message.id);
+      }
+    }
+    _messageKeys.removeWhere((id, _) => !activeIds.contains(id));
   }
 
   void _handleMessageVisibility(
@@ -305,17 +369,15 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
         candidate.chatId == anchor.chatId;
   }
 
-  Widget _buildSelectionActionBar(bool isDark) {
+  Widget _buildSelectionActionBar(WidgetRef watchRef, bool isDark) {
     final count = _selectedMessageIds.length;
-    final selectedMessages = ref
-        .watch(messageListProvider(widget.chatId))
+    final loadedMessages = watchRef.watch(messageListProvider(widget.chatId));
+    final selectedMessages = loadedMessages
         .where((message) => _selectedMessageIds.contains(message.id))
         .toList(growable: false);
     final canForwardSelected = count > 0 &&
         selectedMessages.every((message) => message.isForwardableContent);
-    final selectableIds = _visibleChatMessages(
-      ref.watch(messageListProvider(widget.chatId)),
-    )
+    final selectableIds = _visibleChatMessages(loadedMessages)
         .where((message) => message.type != MessageItemType.system)
         .map((message) => message.id)
         .toList(growable: false);

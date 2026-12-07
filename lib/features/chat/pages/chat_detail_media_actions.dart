@@ -226,10 +226,10 @@ extension _ChatDetailMediaActions on _ChatDetailPageState {
     _updateState(() => _showAttachmentPickerState = false);
   }
 
-  Widget _buildInlineAttachmentOptions() {
+  Widget _buildInlineAttachmentOptions(WidgetRef watchRef) {
     final isPrivateChat = widget.chatType == ChatType.private;
     final isGroupChat = widget.chatType == ChatType.group;
-    final settings = ref.watch(systemSettingsProvider).valueOrNull;
+    final settings = watchRef.watch(systemSettingsProvider).valueOrNull;
     final configuredMenu =
         settings?.chatAttachmentMenu ?? const ChatAttachmentMenuSettings();
     final walletEnabled = settings?.walletEnabled ?? true;

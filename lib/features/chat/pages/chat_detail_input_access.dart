@@ -78,72 +78,68 @@ extension _ChatDetailInputAccess on _ChatDetailPageState {
     return false;
   }
 
-  bool _isLocalJoinedSession() {
-    return ref.watch(
-      chatListProvider.select(
-        (state) =>
-            state.pinnedChats.any((chat) => chat.id == widget.chatId) ||
-            state.regularChats.any((chat) => chat.id == widget.chatId),
-      ),
+  bool _isLocalJoinedSession(WidgetRef watchRef) {
+    return watchRef.watch(
+      chatListProvider.select((state) => state.hasChat(widget.chatId)),
     );
   }
 
-  bool _isJoinedGroupOrChannel(api.Chat? chat) {
+  bool _isJoinedGroupOrChannel(WidgetRef watchRef, api.Chat? chat) {
     // 会话列表里已有这个群/频道，说明已经加入。详情失败或 my_role 缺失时
     // 不能再当成非成员，否则底部会误出「加入群组」。
-    if (_isLocalJoinedSession()) return true;
+    if (_isLocalJoinedSession(watchRef)) return true;
     return chat != null && chat.myRole >= 1;
   }
 
-  Widget _buildInputAreaForGroupChannel(bool isDark) {
+  Widget _buildInputAreaForGroupChannel(WidgetRef watchRef, bool isDark) {
     // 频道：检查是否已订阅
     if (widget.chatType == ChatType.channel) {
-      final chatDetail = ref.watch(chatDetailProvider(widget.chatId));
+      final chatDetail = watchRef.watch(chatDetailProvider(widget.chatId));
       return chatDetail.when(
         data: (chat) {
           if (chat?.status == 2) {
             return _buildDissolvedBar(isDark);
           }
-          if (!_isJoinedGroupOrChannel(chat)) {
+          if (!_isJoinedGroupOrChannel(watchRef, chat)) {
             if (chat?.pendingRequest == true) {
               return _buildPendingRequestBar(isDark);
             }
             return _buildJoinButton(isDark, isChannel: true);
           }
-          return _buildMuteStatusInputArea(isDark);
+          return _buildMuteStatusInputArea(watchRef, isDark);
         },
-        loading: () => _buildMuteStatusInputArea(isDark),
-        error: (_, __) => _isJoinedGroupOrChannel(null)
-            ? _buildMuteStatusInputArea(isDark)
+        loading: () => _buildMuteStatusInputArea(watchRef, isDark),
+        error: (_, __) => _isJoinedGroupOrChannel(watchRef, null)
+            ? _buildMuteStatusInputArea(watchRef, isDark)
             : _buildJoinButton(isDark, isChannel: true),
       );
     }
 
     // 群组：检查是否已加入
     if (widget.chatType == ChatType.group) {
-      final chatDetail = ref.watch(chatDetailProvider(widget.chatId));
+      final chatDetail = watchRef.watch(chatDetailProvider(widget.chatId));
       return chatDetail.when(
         data: (chat) {
           if (chat?.status == 2) {
             return _buildDissolvedBar(isDark);
           }
-          if (!_isJoinedGroupOrChannel(chat)) {
+          if (!_isJoinedGroupOrChannel(watchRef, chat)) {
             if (chat?.pendingRequest == true) {
               return _buildPendingRequestBar(isDark);
             }
             return _buildJoinButton(isDark, isChannel: false);
           }
-          return _buildMuteStatusInputArea(isDark);
+          return _buildMuteStatusInputArea(watchRef, isDark);
         },
-        loading: () => _buildMuteStatusInputArea(isDark),
-        error: (_, __) => _isJoinedGroupOrChannel(null)
-            ? _buildMuteStatusInputArea(isDark)
+        loading: () => _buildMuteStatusInputArea(watchRef, isDark),
+        error: (_, __) => _isJoinedGroupOrChannel(watchRef, null)
+            ? _buildMuteStatusInputArea(watchRef, isDark)
             : _buildJoinButton(isDark, isChannel: false),
       );
     }
 
     // 默认检查禁言状态
-    return _buildMuteStatusInputArea(isDark);
+    return _buildMuteStatusInputArea(watchRef, isDark);
   }
 
   // 已申请等待审批状态栏
@@ -331,16 +327,17 @@ extension _ChatDetailInputAccess on _ChatDetailPageState {
   }
 
   // 构建禁言状态检查的输入区域
-  Widget _buildMuteStatusInputArea(bool isDark) {
-    final authState = ref.watch(authServiceProvider);
-    final myUserId = authState.user?.uuid ?? '';
+  Widget _buildMuteStatusInputArea(WidgetRef watchRef, bool isDark) {
+    final myUserId = watchRef.watch(
+      authServiceProvider.select((s) => s.user?.uuid ?? ''),
+    );
 
     if (myUserId.isEmpty) {
-      return this._buildInputWithPreview(isDark);
+      return this._buildInputWithPreview(watchRef, isDark);
     }
 
     // 检查群组全员禁言权限
-    final chatDetail = ref.watch(chatDetailProvider(widget.chatId));
+    final chatDetail = watchRef.watch(chatDetailProvider(widget.chatId));
     final chat = chatDetail.valueOrNull;
 
     // 频道模式: 仅管理员和创建者可发言（类似 Telegram）
@@ -373,7 +370,7 @@ extension _ChatDetailInputAccess on _ChatDetailPageState {
       );
     }
 
-    final muteStatus = ref.watch(
+    final muteStatus = watchRef.watch(
       myMuteStatusProvider((widget.chatId, myUserId)),
     );
 
@@ -390,7 +387,7 @@ extension _ChatDetailInputAccess on _ChatDetailPageState {
             final remaining = status.muteEndTime!.difference(DateTime.now());
             if (remaining.isNegative) {
               // 禁言已过期
-              return this._buildInputWithPreview(isDark);
+              return this._buildInputWithPreview(watchRef, isDark);
             }
             if (remaining.inDays > 0) {
               muteText = _localizedText(
@@ -417,10 +414,10 @@ extension _ChatDetailInputAccess on _ChatDetailPageState {
         }
 
         // 未被禁言
-        return this._buildInputWithPreview(isDark);
+        return this._buildInputWithPreview(watchRef, isDark);
       },
-      loading: () => this._buildInputWithPreview(isDark),
-      error: (_, __) => this._buildInputWithPreview(isDark),
+      loading: () => this._buildInputWithPreview(watchRef, isDark),
+      error: (_, __) => this._buildInputWithPreview(watchRef, isDark),
     );
   }
 

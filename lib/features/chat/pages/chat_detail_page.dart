@@ -213,10 +213,34 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
   Timer? _keyboardDismissTimer;
   bool _isLoadingMore = false;
 
-  // @ 提及功能
-  String? _mentionQuery; // @ 后的搜索词，null 表示未在提及模式
+  // @ 提及功能：通过 ValueNotifier 驱动局部弹层更新，避免每次按键触发整页 setState
+  final ValueNotifier<String?> _mentionQueryNotifier =
+      ValueNotifier<String?>(null);
+  final ValueNotifier<String> _debouncedMentionSearchNotifier =
+      ValueNotifier<String>('');
+  Timer? _mentionSearchDebounceTimer;
   int _atSignIndex = -1; // @ 符号在文本中的位置
   final List<String> _pendingMentionIds = []; // 已选择的被提及用户 ID
+
+  String? get _mentionQuery => _mentionQueryNotifier.value;
+  set _mentionQuery(String? value) {
+    if (_mentionQueryNotifier.value == value) return;
+    _mentionQueryNotifier.value = value;
+    _mentionSearchDebounceTimer?.cancel();
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      _debouncedMentionSearchNotifier.value = '';
+    } else {
+      _mentionSearchDebounceTimer = Timer(
+        const Duration(milliseconds: 250),
+        () {
+          if (mounted) {
+            _debouncedMentionSearchNotifier.value = trimmed;
+          }
+        },
+      );
+    }
+  }
 
   // 追踪活动的 OverlayEntry，确保在 dispose 时清理
   final Set<OverlayEntry> _activeOverlays = {};
@@ -237,10 +261,22 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
   Timer? _draftSaveTimer;
   bool _isTyping = false;
 
-  // 其他用户的输入状态 {userId: nickname}
+  // 其他用户的输入状态 {userId: nickname}，通过局部 ValueNotifier 节流驱动副标题，避免大群频繁整页 setState
   final Map<String, String> _typingUsers = {};
+  final ValueNotifier<String?> _typingSubtitleNotifier =
+      ValueNotifier<String?>(null);
+  Timer? _typingSubtitleThrottleTimer;
+  DateTime? _lastTypingSubtitleSyncAt;
   // 每个用户独立的超时 Timer，防止多人 typing 时互相取消
   final Map<String, Timer> _typingUserTimers = {};
+
+  // 消息列表与联系人显示名缓存，避免每次局部重绘重复遍历全量列表
+  List<ContactItem>? _cachedContactsRef;
+  Map<String, String> _cachedContactDisplayNames = const {};
+  List<MessageItem>? _cachedMessagesRef;
+  List<MessageItem> _cachedVisibleMessages = const [];
+  List<_MessageDisplayItem> _cachedDisplayItems = const [];
+  List<MessageItem> _cachedVoicePlaylist = const [];
   String? _typingHandlerId;
   String? _pinnedHandlerId;
   String? _unpinnedHandlerId;
@@ -489,6 +525,10 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
     _keyboardDismissTimer = null;
     _typingTimer?.cancel();
     _typingTimer = null;
+    _typingSubtitleThrottleTimer?.cancel();
+    _typingSubtitleThrottleTimer = null;
+    _mentionSearchDebounceTimer?.cancel();
+    _mentionSearchDebounceTimer = null;
     _draftSaveTimer?.cancel();
     _draftSaveTimer = null;
     _chatListNotifier.updateDraft(widget.chatId, _inputController.text);
@@ -555,6 +595,9 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
     _inputController.removeListener(this._onInputChanged);
 
     // 清理输入相关
+    _typingSubtitleNotifier.dispose();
+    _mentionQueryNotifier.dispose();
+    _debouncedMentionSearchNotifier.dispose();
     _inputController.dispose();
     _inputFocusNode.dispose();
 
