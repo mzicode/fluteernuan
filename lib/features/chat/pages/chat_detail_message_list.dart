@@ -182,6 +182,12 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
                               details.globalPosition,
                             ),
                             onDoubleTap: () => this._reactToMessage(message),
+                            onPartialTextSelected: PlatformUtils.isPhysicalDesktop
+                                ? (text) => _rememberPartialMessageCopy(
+                                      message.id,
+                                      text,
+                                    )
+                                : null,
                             onRetry: message.status == MessageStatus.failed
                                 ? () => ref
                                     .read(

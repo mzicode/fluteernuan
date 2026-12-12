@@ -648,6 +648,20 @@ class _SplashPageState extends ConsumerState<SplashPage>
       );
       final failureMessage = _friendlyPatchApplyMessageV2(applyResult.message);
       if (!applyResult.success) {
+        if (applyResult.message
+            .toLowerCase()
+            .contains('android_install_permission_required')) {
+          _showWaitingForInstallPermission();
+          await hotUpdateService.reportPatchResult(
+            patch: patch,
+            status: HotUpdateReportStatus.deferred,
+            appVersion: appVersion,
+            buildNumber: buildNumber,
+            userUUID: userUUID,
+            message: applyResult.message,
+          );
+          return;
+        }
         final failureStatus = _resolveHotUpdateFailureStatus(
           applyResult.message,
         );
@@ -887,9 +901,9 @@ class _SplashPageState extends ConsumerState<SplashPage>
     }
     if (normalized.contains('android_install_permission_required')) {
       return _text(
-        zhCN: '请先允许安装未知来源应用，然后返回重试。',
-        zhTW: '請先允許安裝未知來源應用，然後返回重試。',
-        en: 'Allow installation from unknown sources first, then return and try again.',
+        zhCN: '请允许暖邻安装应用。允许后返回，会自动开始安装。',
+        zhTW: '請允許暖鄰安裝應用。允許後返回，會自動開始安裝。',
+        en: 'Allow 暖邻 to install apps. Installation starts automatically when you return.',
       );
     }
     if (normalized.contains('android_install_permission_settings_failed')) {
@@ -1587,6 +1601,22 @@ class _SplashPageState extends ConsumerState<SplashPage>
     );
   }
 
+
+  void _showWaitingForInstallPermission() {
+    _handleHotUpdateProgress(
+      HotUpdateProgress(
+        phase: HotUpdateProgressPhase.launchingInstaller,
+        progress: 1,
+        manualInstallReady: true,
+        message: _text(
+          zhCN: '请允许暖邻安装应用。允许后返回，会自动开始安装。',
+          zhTW: '請允許暖鄰安裝應用。允許後返回，會自動開始安裝。',
+          en: 'Allow 暖邻 to install apps. Installation starts automatically when you return.',
+        ),
+      ),
+    );
+  }
+
   Future<void> _launchReadyInstaller() async {
     if (_manualInstallLaunching) return;
     setState(() => _manualInstallLaunching = true);
@@ -1595,6 +1625,12 @@ class _SplashPageState extends ConsumerState<SplashPage>
     if (!mounted) return;
     setState(() => _manualInstallLaunching = false);
     if (result.success) return;
+    if (result.message
+        .toLowerCase()
+        .contains('android_install_permission_required')) {
+      _showWaitingForInstallPermission();
+      return;
+    }
     final message = result.message == 'android_installer_not_ready'
         ? _text(
             zhCN: '安装包还在准备，请稍后再点。',
@@ -1613,6 +1649,7 @@ class _SplashPageState extends ConsumerState<SplashPage>
 
   Future<void> _dismissHotUpdateInstallDialog() async {
     _keepHotUpdateInstallDialog = false;
+    await ref.read(hotUpdateSdkAdapterProvider).clearPendingInstall();
     await _closeHotUpdateProgressDialog();
   }
 
@@ -2039,7 +2076,14 @@ class _SplashPageState extends ConsumerState<SplashPage>
         requirePatchHash: false,
       );
 
-      final keepInstallDialog = _keepHotUpdateInstallDialog;
+      final waitingForInstallPermission = applyResult.message
+          .toLowerCase()
+          .contains('android_install_permission_required');
+      if (waitingForInstallPermission) {
+        _showWaitingForInstallPermission();
+      }
+      final keepInstallDialog =
+          _keepHotUpdateInstallDialog || waitingForInstallPermission;
       _setHotUpdateApplyingState(false);
       if (!keepInstallDialog) {
         await _closeHotUpdateProgressDialog();
@@ -2152,9 +2196,9 @@ class _SplashPageState extends ConsumerState<SplashPage>
     }
     if (normalized.contains('android_install_permission_required')) {
       return _text(
-        zhCN: '请先允许安装未知来源应用，然后返回重试。',
-        zhTW: '請先允許安裝未知來源應用，然後返回重試。',
-        en: 'Allow installation from unknown sources first, then return and try again.',
+        zhCN: '请允许暖邻安装应用。允许后返回，会自动开始安装。',
+        zhTW: '請允許暖鄰安裝應用。允許後返回，會自動開始安裝。',
+        en: 'Allow 暖邻 to install apps. Installation starts automatically when you return.',
       );
     }
     if (normalized.contains('android_install_permission_settings_failed')) {

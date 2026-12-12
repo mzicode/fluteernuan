@@ -13,6 +13,8 @@ class _VoiceBubbleWidget extends ConsumerStatefulWidget {
   final bool isOutgoing;
   final BorderRadius bubbleRadius;
   final Widget Function() buildStatusIcon;
+  final ValueChanged<String?>? onPartialTextSelected;
+  final void Function(TapDownDetails details)? onSecondaryTapDown;
 
   const _VoiceBubbleWidget({
     required this.message,
@@ -23,6 +25,8 @@ class _VoiceBubbleWidget extends ConsumerStatefulWidget {
     required this.isOutgoing,
     required this.bubbleRadius,
     required this.buildStatusIcon,
+    this.onPartialTextSelected,
+    this.onSecondaryTapDown,
   });
 
   @override
@@ -709,28 +713,33 @@ class _VoiceBubbleWidgetState extends ConsumerState<_VoiceBubbleWidget>
                 color: widget.textColor.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: Text(
-                _isTranscribing
-                    ? _localizedUiText(
-                        context,
-                        zhCN: '正在识别语音...',
-                        zhTW: '正在識別語音...',
-                        en: 'Transcribing voice...',
-                      )
-                    : (_transcriptError?.isNotEmpty == true
-                        ? _transcriptError!
-                        : (_voiceTranscript.isNotEmpty
-                            ? _voiceTranscript
-                            : _localizedUiText(
-                                context,
-                                zhCN: '暂未生成文字',
-                                zhTW: '暫未生成文字',
-                                en: 'No transcript yet',
-                              ))),
-                style: AppTextStyles.bodySmall.copyWith(
-                  color: widget.textColor.withValues(alpha: 0.78),
-                  height: 1.35,
+              child: _desktopSelectableMessageText(
+                Text(
+                  _isTranscribing
+                      ? _localizedUiText(
+                          context,
+                          zhCN: '正在识别语音...',
+                          zhTW: '正在識別語音...',
+                          en: 'Transcribing voice...',
+                        )
+                      : (_transcriptError?.isNotEmpty == true
+                          ? _transcriptError!
+                          : (_voiceTranscript.isNotEmpty
+                              ? _voiceTranscript
+                              : _localizedUiText(
+                                  context,
+                                  zhCN: '暂未生成文字',
+                                  zhTW: '暫未生成文字',
+                                  en: 'No transcript yet',
+                                ))),
+                  style: AppTextStyles.bodySmall.copyWith(
+                    color: widget.textColor.withValues(alpha: 0.78),
+                    height: 1.35,
+                  ),
                 ),
+                messageId: widget.message.id,
+                onSelected: widget.onPartialTextSelected,
+                onSecondaryTapDown: widget.onSecondaryTapDown,
               ),
             ),
           ],

@@ -9,22 +9,91 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../shared/widgets/in_app_browser.dart';
 
 // 关键声明：link utils 提供无状态工具逻辑，集中处理格式、平台差异和边界输入，调用方无需重复实现校验。
+class LinkSpan {
+  const LinkSpan({
+    required this.start,
+    required this.end,
+    required this.url,
+  });
+
+  final int start;
+  final int end;
+  final String url;
+}
+
 /// 链接工具类
 class LinkUtils {
-  /// URL 正则表达式
+  /// 只匹配 http(s) 或 www 开头、主机是域名 / localhost / IPv4 的网址。
+  /// 路径只保留 URL 字符，中文、空白和句末标点不会被吃进链接。
   static final RegExp urlRegex = RegExp(
-    r'https?://[^\s<>]+|www\.[^\s<>]+',
+    r"(?<![A-Za-z0-9@])(?:https?://|www\.)"
+    r"(?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}"
+    r"|localhost"
+    r"|(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d))"
+    r"(?::\d{1,5})?"
+    r"(?:[/?#][A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+)?",
     caseSensitive: false,
   );
 
+  static const String _trailingLinkPunctuation = '.,;:!?，。！？、)）]】}>》"\'”’';
+
   /// 检查文本是否包含链接
   static bool containsLink(String text) {
-    return urlRegex.hasMatch(text);
+    return locateLinks(text).isNotEmpty;
   }
 
   /// 提取文本中的所有链接
   static List<String> extractLinks(String text) {
-    return urlRegex.allMatches(text).map((m) => m.group(0)!).toList();
+    return locateLinks(text).map((link) => link.url).toList();
+  }
+
+  /// 提取可复制的链接。去掉句末标点，并按出现顺序去重。
+  static List<String> extractCopyableLinks(String text) {
+    final links = <String>[];
+    final seen = <String>{};
+    for (final link in locateLinks(text)) {
+      if (seen.add(link.url)) links.add(link.url);
+    }
+    return links;
+  }
+
+  static List<LinkSpan> locateLinks(String text) {
+    final spans = <LinkSpan>[];
+    for (final match in urlRegex.allMatches(text)) {
+      final raw = match.group(0);
+      if (raw == null || raw.isEmpty) continue;
+      final url = trimDetectedLink(raw);
+      if (url.isEmpty) continue;
+      final exact = urlRegex.matchAsPrefix(url);
+      if (exact == null || exact.end != url.length) continue;
+      spans.add(LinkSpan(
+        start: match.start,
+        end: match.start + url.length,
+        url: url,
+      ));
+    }
+    return spans;
+  }
+
+  static String trimDetectedLink(String raw) {
+    var end = raw.length;
+    while (end > 0 && _shouldTrimTrailingLinkChar(raw, end)) {
+      end--;
+    }
+    return raw.substring(0, end);
+  }
+
+  static bool _shouldTrimTrailingLinkChar(String link, int end) {
+    final char = link[end - 1];
+    if (char == ')' || char == '）' || char == ']' || char == '】') {
+      final slice = link.substring(0, end);
+      final open = char == ')' || char == ']' ? (char == ')' ? '(' : '[') : (char == '）' ? '（' : '【');
+      final close = char;
+      if (close.allMatches(slice).length <= open.allMatches(slice).length) {
+        return false;
+      }
+    }
+    return _trailingLinkPunctuation.contains(char);
   }
 
   /// 打开链接
@@ -65,7 +134,7 @@ class LinkUtils {
     final List<InlineSpan> spans = [];
     int lastEnd = 0;
 
-    for (final match in urlRegex.allMatches(text)) {
+    for (final match in locateLinks(text)) {
       // 添加链接前的普通文本
       if (match.start > lastEnd) {
         spans.add(TextSpan(
@@ -75,12 +144,11 @@ class LinkUtils {
       }
 
       // 添加链接
-      final url = match.group(0)!;
       spans.add(TextSpan(
-        text: url,
+        text: match.url,
         style: linkStyle,
         recognizer: TapGestureRecognizer()
-          ..onTap = () => openLink(context, url),
+          ..onTap = () => openLink(context, match.url),
       ));
 
       lastEnd = match.end;

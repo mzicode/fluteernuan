@@ -33,6 +33,7 @@ extension _ChatDetailBuild on _ChatDetailPageState {
       previous,
       next,
     ) {
+      this._rememberOversizedGroup();
       if (!_anonymousSendAllowed && _anonymousSendEnabled && mounted) {
         _updateState(() => _anonymousSendEnabled = false);
       }
@@ -48,6 +49,8 @@ extension _ChatDetailBuild on _ChatDetailPageState {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           ref.read(chatListProvider.notifier).setActiveChatId(widget.chatId);
+          ref.read(chatListProvider.notifier).setOpenChatId(widget.chatId);
+          this._rememberOversizedGroup();
           ref.read(webSocketServiceProvider.notifier).subscribeChats([
             widget.chatId,
           ]);

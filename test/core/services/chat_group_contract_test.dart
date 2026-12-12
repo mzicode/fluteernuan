@@ -49,4 +49,20 @@ void main() {
     expect(item.acknowledgedCount, 2);
     expect(item.memberCount, 3);
   });
+
+  test('chat list member count falls back to the nested chat object', () {
+    final direct = UserChat.fromJson({
+      'id': '1',
+      'chat_id': 'chat-1',
+      'member_count': 620,
+    });
+    final nested = UserChat.fromJson({
+      'id': '2',
+      'chat_id': 'chat-2',
+      'chat': {'member_count': 620},
+    });
+
+    expect(direct.memberCount, 620);
+    expect(nested.memberCount, 620);
+  });
 }

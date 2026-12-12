@@ -110,12 +110,14 @@ class EmojiStoreService {
     if (normalized.isEmpty || normalized == _accountId) return;
     _accountId = normalized;
     _generation++;
+    _dropRemoteMemory();
   }
 
   static void freezeAccount(String accountId) {
     if (accountId.trim().isNotEmpty && accountId.trim() != _accountId) return;
     _accountId = '';
     _generation++;
+    _dropRemoteMemory();
   }
 
   static String? _accountKey(String baseKey) {
@@ -157,6 +159,16 @@ class EmojiStoreService {
   static const int _maxCatalogFiles = 1000;
 
   static List<StickerPack>? _catalogCache;
+  static EmojiStoreData? _remoteMemory;
+  static DateTime? _remoteMemoryAt;
+  static String _remoteMemoryAccount = '';
+  static const Duration _remoteMemoryTtl = Duration(minutes: 3);
+
+  static void _dropRemoteMemory() {
+    _remoteMemory = null;
+    _remoteMemoryAt = null;
+    _remoteMemoryAccount = '';
+  }
 
   static bool isHttpUrl(String value) =>
       value.startsWith('http://') || value.startsWith('https://');
@@ -543,9 +555,19 @@ class EmojiStoreService {
     );
   }
 
-  static Future<EmojiStoreData> loadAll() async {
+  static Future<EmojiStoreData> loadAll({bool forceRefresh = false}) async {
     final generation = _generation;
     final accountId = _accountId;
+    final cached = _remoteMemory;
+    final cachedAt = _remoteMemoryAt;
+    if (!forceRefresh &&
+        cached != null &&
+        cachedAt != null &&
+        accountId.isNotEmpty &&
+        _remoteMemoryAccount == accountId &&
+        DateTime.now().difference(cachedAt) < _remoteMemoryTtl) {
+      return cached;
+    }
     final local = await _loadLocalOnly();
     if (!_isCurrentAccount(generation, accountId)) return local;
     final remote = await _fetchRemoteData();
@@ -558,6 +580,11 @@ class EmojiStoreService {
     await saveCustomEmojis(remote.customEmojis, syncRemote: false);
     if (remote.cloudUpdatedAt != null) {
       await _setCloudUpdatedAt(remote.cloudUpdatedAt!);
+    }
+    if (_isCurrentAccount(generation, accountId)) {
+      _remoteMemory = remote;
+      _remoteMemoryAt = DateTime.now();
+      _remoteMemoryAccount = accountId;
     }
 
     return remote;
@@ -592,6 +619,7 @@ class EmojiStoreService {
     final valid = _sanitizeInstalledPackIds(ids);
     await prefs.setStringList(key, valid);
     if (syncRemote && _isCurrentAccount(generation, _accountId)) {
+      _dropRemoteMemory();
       await _syncRemoteWithCurrentLocal();
     }
   }
@@ -623,6 +651,7 @@ class EmojiStoreService {
     final next = _sanitizeFavoriteCodes(favoriteCodes);
     await prefs.setStringList(key, next);
     if (syncRemote && _isCurrentAccount(generation, _accountId)) {
+      _dropRemoteMemory();
       await _syncRemoteWithCurrentLocal();
     }
   }
@@ -718,6 +747,7 @@ class EmojiStoreService {
       jsonEncode(safeItems.map((e) => e.toJson()).toList()),
     );
     if (syncRemote && _isCurrentAccount(generation, _accountId)) {
+      _dropRemoteMemory();
       await _syncRemoteWithCurrentLocal();
     }
   }

@@ -10,10 +10,7 @@ extension _MessageBubbleReplyPreview on MessageBubble {
         ? const Color(0xFF4CAF50)
         : AppColors.primaryFor(context);
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onReplyTap,
-      child: Container(
+    final preview = Container(
         margin: const EdgeInsets.only(bottom: 6),
         decoration: BoxDecoration(
           color: textColor.withOpacity(0.06),
@@ -64,7 +61,50 @@ extension _MessageBubbleReplyPreview on MessageBubble {
             ],
           ),
         ),
-      ),
+    );
+    if (!PlatformUtils.isPhysicalDesktop) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onReplyTap,
+        child: preview,
+      );
+    }
+    return _DesktopReplyPreviewTap(onTap: onReplyTap, child: preview);
+  }
+}
+
+class _DesktopReplyPreviewTap extends StatefulWidget {
+  final VoidCallback? onTap;
+  final Widget child;
+
+  const _DesktopReplyPreviewTap({required this.child, this.onTap});
+
+  @override
+  State<_DesktopReplyPreviewTap> createState() =>
+      _DesktopReplyPreviewTapState();
+}
+
+class _DesktopReplyPreviewTapState extends State<_DesktopReplyPreviewTap> {
+  Offset? _down;
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (event) {
+        if (event.buttons != kPrimaryButton) return;
+        _down = event.position;
+      },
+      onPointerUp: (event) {
+        final start = _down;
+        _down = null;
+        final onTap = widget.onTap;
+        if (start == null || onTap == null) return;
+        if ((event.position - start).distance > kTouchSlop) return;
+        onTap();
+      },
+      onPointerCancel: (_) => _down = null,
+      child: widget.child,
     );
   }
 }

@@ -2197,6 +2197,9 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
   Timer? _privateMediaRefreshTimer;
   Timer? _privateMediaRefreshDebounce;
   bool _isRefreshingPrivateMedia = false;
+  // The local window and the server window used to each trigger access-urls.
+  // Wait for the first load, then sign the visible window once.
+  bool _deferInitialPrivateMediaRefresh = true;
   bool _privateMediaRefreshPending = false;
   bool _privateMediaForceRefreshPending = false;
   int _privateMediaRefreshEpoch = 0;
@@ -2286,6 +2289,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
 
   void _schedulePrivateMediaRefresh({bool forceRefresh = false}) {
     if (!mounted) return;
+    if (_deferInitialPrivateMediaRefresh && !forceRefresh) return;
     _privateMediaRefreshDebounce?.cancel();
     _privateMediaRefreshDebounce = Timer(
       const Duration(milliseconds: 50),
@@ -2309,6 +2313,7 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     Iterable<String>? mediaIds,
   }) async {
     if (!mounted) return;
+    if (_deferInitialPrivateMediaRefresh && !forceRefresh) return;
     if (mediaIds != null) {
       for (final raw in mediaIds) {
         final id = raw.trim();
@@ -2363,8 +2368,12 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
       return;
     }
     if (_isRefreshingPrivateMedia) {
+      // A bubble that still has an empty URL overlaps this scan. Do not
+      // upgrade that overlap into a second force-refresh of the whole window.
       _privateMediaRefreshPending = true;
-      _privateMediaForceRefreshPending |= forceRefresh;
+      if (onlyMediaIds == null) {
+        _privateMediaForceRefreshPending |= forceRefresh;
+      }
       return;
     }
     final mediaIDs = <String>{};
@@ -2376,10 +2385,16 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     } else {
       for (final message in state) {
         if (message.isDeleted) continue;
-        final mediaID = message.mediaId?.trim() ?? '';
-        final thumbnailMediaID = message.thumbnailMediaId?.trim() ?? '';
-        if (mediaID.isNotEmpty) mediaIDs.add(mediaID);
-        if (thumbnailMediaID.isNotEmpty) mediaIDs.add(thumbnailMediaID);
+        // Explicit retries still pass onlyMediaIds. This scan skips images
+        // that already carry a fixed same-origin URL.
+        mediaIDs.addAll(
+          mediaIdsNeedingAccessRefresh(
+            mediaId: message.mediaId,
+            mediaUrl: message.mediaUrl,
+            thumbnailMediaId: message.thumbnailMediaId,
+            thumbnailUrl: message.thumbnail,
+          ),
+        );
       }
     }
     if (mediaIDs.isEmpty) {
@@ -2405,24 +2420,6 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
           debugPrint(
             '[Message] Resolve private media batch failed: '
             'count=${end - start} error=$error',
-          );
-        }
-      }
-      final missing = ids.where((id) => !resolved.containsKey(id)).toList();
-      if (missing.isNotEmpty) {
-        await Future<void>.delayed(const Duration(milliseconds: 600));
-        if (!mounted) return;
-        try {
-          resolved.addAll(
-            await _s3DirectUpload.resolveAccessURLs(
-              missing,
-              forceRefresh: true,
-            ),
-          );
-        } catch (error) {
-          debugPrint(
-            '[Message] Resolve private media retry failed: '
-            'count=${missing.length} error=$error',
           );
         }
       }
@@ -4007,6 +4004,10 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
         state = <MessageItem>[];
       }
       loadSpan.finish('chat=$chatId count=${state.length}');
+      if (_deferInitialPrivateMediaRefresh) {
+        _deferInitialPrivateMediaRefresh = false;
+        _schedulePrivateMediaRefresh();
+      }
     }
   }
 

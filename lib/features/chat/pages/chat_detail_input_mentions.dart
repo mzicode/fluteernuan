@@ -19,6 +19,18 @@ extension _ChatDetailInputMentions on _ChatDetailPageState {
       _detectMentionQuery();
     }
 
+    if (widget.chatType != ChatType.private) {
+      _rememberOversizedGroup();
+      if (_oversizedGroupRealtime) {
+        if (_isTyping) {
+          _isTyping = false;
+          _typingTimer?.cancel();
+          _wsService?.sendTyping(widget.chatId, isTyping: false);
+        }
+        return;
+      }
+    }
+
     if (_wsService == null) return;
 
     if (text.isEmpty) {

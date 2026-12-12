@@ -39,8 +39,62 @@ extension _ChatDetailMessageActions on _ChatDetailPageState {
     this._startCall(isVideoCall ? CallType.video : CallType.voice);
   }
 
+  void _rememberPartialMessageCopy(String messageId, String? text) {
+    final next = rememberPartialMessageCopy(
+      messageId: _partialCopyMessageId,
+      text: _partialCopyText,
+      menuMessageId: _menuPartialMessageId,
+      menuText: _menuPartialText,
+      nextMessageId: messageId,
+      nextText: text,
+    );
+    _partialCopyMessageId = next.messageId;
+    _partialCopyText = next.text;
+    _menuPartialMessageId = next.menuMessageId;
+    _menuPartialText = next.menuText;
+    if (!next.scheduleMenuExpiry) {
+      if (text != null && text.isNotEmpty) _menuPartialToken++;
+      return;
+    }
+    final token = ++_menuPartialToken;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || token != _menuPartialToken) return;
+        _menuPartialMessageId = null;
+        _menuPartialText = null;
+      });
+    });
+  }
+
+  void _clearStalePartialCopy() {
+    _partialCopyMessageId = null;
+    _partialCopyText = null;
+    _menuPartialMessageId = null;
+    _menuPartialText = null;
+    _menuPartialToken++;
+  }
+
+  void _onInputFocusChanged() {
+    if (_inputFocusNode.hasFocus) _clearStalePartialCopy();
+  }
+
   /// 发红包
   void _showMessageOptions(MessageItem message, Offset tapPosition) {
+    final now = DateTime.now();
+    final lastMenuOpenedAt = _lastMessageMenuOpenedAt;
+    if (lastMenuOpenedAt != null &&
+        now.difference(lastMenuOpenedAt) < const Duration(milliseconds: 120)) {
+      return;
+    }
+    _lastMessageMenuOpenedAt = now;
+    final partialText = _partialCopyMessageId == message.id
+        ? _partialCopyText
+        : (_menuPartialMessageId == message.id ? _menuPartialText : null);
+    if (_menuPartialMessageId == message.id) {
+      _menuPartialMessageId = null;
+      _menuPartialText = null;
+      _menuPartialToken++;
+    }
     // 判断是否是媒体/文件类型消息（用于桌面端显示文件操作）
     final isMediaMessage = message.type == MessageItemType.image ||
         message.type == MessageItemType.video ||
@@ -75,6 +129,7 @@ extension _ChatDetailMessageActions on _ChatDetailPageState {
         message.status != MessageStatus.sending &&
         !message.isDeleted &&
         message.type != MessageItemType.system;
+    final copyableLinks = _messageCopyLinks(message);
 
     showMessageContextMenu(
       context: context,
@@ -88,12 +143,12 @@ extension _ChatDetailMessageActions on _ChatDetailPageState {
       onReply: isWritable && !message.burnAfterRead
           ? () => _handleReply(message)
           : null,
-      onCopy: () => _handleCopy(message),
+      onCopy: () => _handleCopy(message, partialText: partialText),
+      onCopyLink: copyableLinks.isEmpty
+          ? null
+          : () => _copyMessageLinks(copyableLinks),
       onForward:
           _canForwardMessage(message) ? () => _handleForward(message) : null,
-      onDetails: !message.isDeleted && !message.burnAfterRead && message.seq > 0
-          ? () => _openMessageDetails(message)
-          : null,
       onEdit:
           isWritable && message.isOutgoing ? () => _handleEdit(message) : null,
       onDelete: () => _handleDelete(message),
@@ -313,7 +368,7 @@ extension _ChatDetailMessageActions on _ChatDetailPageState {
   }
 
   /// 处理复制消息
-  void _handleCopy(MessageItem message) {
+  void _handleCopy(MessageItem message, {String? partialText}) {
     String textToCopy = message.content;
 
     // 根据消息类型获取可复制的内容
@@ -322,8 +377,123 @@ extension _ChatDetailMessageActions on _ChatDetailPageState {
     } else if (message.type == MessageItemType.file) {
       textToCopy = message.fileName ?? message.content;
     }
+    textToCopy = preferredMessageCopyText(
+      fullText: textToCopy,
+      partialText: partialText,
+    );
+    if (partialText != null && partialText.isNotEmpty) {
+      _clearStalePartialCopy();
+    }
 
     Clipboard.setData(ClipboardData(text: textToCopy));
     GlobalHaptics.light();
+  }
+
+  List<String> _messageCopyLinks(MessageItem message) {
+    if (message.isDeleted || message.shouldHideBurnContent) {
+      return const [];
+    }
+    return LinkUtils.extractCopyableLinks(message.content);
+  }
+
+  Future<void> _copyMessageLinks(List<String> links) async {
+    if (!mounted || links.isEmpty) return;
+    final link = links.length == 1 ? links.first : await _pickMessageLink(links);
+    if (!mounted || link == null || link.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: link));
+    GlobalHaptics.light();
+  }
+
+  Future<String?> _pickMessageLink(List<String> links) {
+    return showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        final isDark = Theme.of(dialogContext).brightness == Brightness.dark;
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 360,
+              maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.62,
+            ),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: isDark ? AppColors.darkSurface : Colors.white,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        _localizedText(
+                          zhCN: '复制链接',
+                          zhTW: '複製連結',
+                          en: 'Copy link',
+                        ),
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimaryFor(dialogContext),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: links.length,
+                      separatorBuilder: (_, __) => Divider(
+                        height: 1,
+                        thickness: 0.5,
+                        color: AppColors.textTertiaryFor(dialogContext)
+                            .withOpacity(0.35),
+                      ),
+                      itemBuilder: (context, index) {
+                        final link = links[index];
+                        return InkWell(
+                          onTap: () => Navigator.of(dialogContext).pop(link),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 14,
+                            ),
+                            child: Text(
+                              link,
+                              style: TextStyle(
+                                fontSize: 15,
+                                height: 1.35,
+                                color: AppColors.linkFor(dialogContext),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      child: Text(
+                        _localizedText(zhCN: '取消', zhTW: '取消', en: 'Cancel'),
+                        style: TextStyle(
+                          fontSize: 15,
+                          color: AppColors.textSecondaryFor(dialogContext),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 }

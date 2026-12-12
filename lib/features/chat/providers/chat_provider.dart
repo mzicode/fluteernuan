@@ -470,6 +470,10 @@ List<ChatItem> mergeServerChatsWithLocalDrafts(
       if ((local.draft ?? '').isNotEmpty) {
         merged = merged.copyWith(draft: local.draft);
       }
+      // 列表接口没带人数时，保留已经从群详情确认过的人数。
+      if (merged.memberCount <= 0 && local.memberCount > 0) {
+        merged = merged.copyWith(realMemberCount: local.memberCount);
+      }
       return merged;
     },
   ).toList();
@@ -517,6 +521,44 @@ List<String> groupJoinMarkersReadyToClear({
 }
 
 enum ChatItemType { private, group, channel }
+
+/// 群或频道人数超过这个值时，不再从会话列表订阅整包消息，
+/// 也不发送送达回执和正在输入。正在打开的会话仍会单独订阅。
+const int kLargeGroupRealtimeMemberLimit = 500;
+
+bool isLargeGroupRealtimeChat(ChatItem chat) {
+  if (chat.type == ChatItemType.private) return false;
+  return chat.memberCount > kLargeGroupRealtimeMemberLimit;
+}
+
+class ChatListSubscriptionPlan {
+  final List<ChatItem> subscribe;
+  final List<String> unsubscribeIds;
+
+  const ChatListSubscriptionPlan({
+    required this.subscribe,
+    required this.unsubscribeIds,
+  });
+}
+
+ChatListSubscriptionPlan planChatListSubscriptions(
+  List<ChatItem> chats, {
+  String? activeChatId,
+}) {
+  final subscribe = <ChatItem>[];
+  final unsubscribeIds = <String>[];
+  for (final chat in chats) {
+    if (isLargeGroupRealtimeChat(chat) && chat.id != activeChatId) {
+      unsubscribeIds.add(chat.id);
+      continue;
+    }
+    subscribe.add(chat);
+  }
+  return ChatListSubscriptionPlan(
+    subscribe: subscribe,
+    unsubscribeIds: unsubscribeIds,
+  );
+}
 
 class _ChatListDerivedCache {
   _ChatListDerivedCache(
@@ -744,6 +786,8 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   Timer? _deliveryReceiptTimer;
   final Map<String, int> _pendingDeliverySeqByChat = <String, int>{};
   String? _activeChatId; // 用户当前正在查看的聊天 ID，防止误加未读
+  String? _openChatId; // 聊天页还在，含应用进后台；只在真正离开页面时清除
+  DateTime? _activeChatDetailRefreshedAt;
   /// 本地已经发出已读回执、或正在查看时覆盖到的消息序号。
   final Map<String, int> _readThroughSeq = <String, int>{};
   /// 防止 WS 重连后并发执行多轮「全会话增量预取」
@@ -784,6 +828,29 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   }
 
   String? get activeChatId => _activeChatId;
+
+  /// 聊天页打开期间保持订阅。应用进后台会清掉 [_activeChatId]，不能据此取消大群订阅。
+  void setOpenChatId(String chatId) {
+    final next = chatId.trim();
+    if (next.isEmpty) return;
+    _openChatId = next;
+  }
+
+  void clearOpenChatId(String chatId) {
+    if (_openChatId == chatId) _openChatId = null;
+  }
+
+  /// 群详情带回人数后写回会话列表，让订阅和送达回执能认出超过 500 人的群。
+  bool rememberMemberCount(String chatId, int count) {
+    if (_isDisposed || count <= kLargeGroupRealtimeMemberLimit) return false;
+    final chat = _findChatById(chatId);
+    if (chat == null) return false;
+    if (chat.memberCount > kLargeGroupRealtimeMemberLimit) return true;
+    _pendingDeliverySeqByChat.remove(chatId);
+    updateChat(chat.copyWith(realMemberCount: count));
+    _syncChatListSubscriptions(state.allChats);
+    return true;
+  }
 
   ChatListNotifier(
     this._chatService,
@@ -1094,7 +1161,18 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
       _wsService.registerHandler('chat_update', (data) {
         final chatId = data['chat_id'] as String?;
         debugPrint('[Chat] Chat updated: $chatId');
-        if (chatId != null && chatId.isNotEmpty) {
+        // Other groups update constantly. Refresh detail only for the chat
+        // on screen; opening another chat still loads its own detail.
+        if (chatId != null &&
+            chatId.isNotEmpty &&
+            chatId == _activeChatId) {
+          final refreshedAt = _activeChatDetailRefreshedAt;
+          final now = DateTime.now();
+          if (refreshedAt != null &&
+              now.difference(refreshedAt) < const Duration(seconds: 20)) {
+            return;
+          }
+          _activeChatDetailRefreshedAt = now;
           _ref.invalidate(chatDetailProvider(chatId));
         }
       }),
@@ -1274,11 +1352,14 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   }
 
   void _scheduleRealtimeDelivery(api.Message message) {
+    final chat = _findChatById(message.chatId);
+    if (chat != null && isLargeGroupRealtimeChat(chat)) {
+      return;
+    }
     final current = _pendingDeliverySeqByChat[message.chatId] ?? 0;
     if (message.seq > current) {
       _pendingDeliverySeqByChat[message.chatId] = message.seq;
     }
-    final chat = _findChatById(message.chatId);
     final isGroupOrChannel = chat != null && chat.type != ChatItemType.private;
     // 群聊/频道消息流密集时合并窗口放大到 1.5s，避免高频 HTTP 送达回执风暴。
     final delay = isGroupOrChannel
@@ -1304,6 +1385,10 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     _pendingDeliverySeqByChat.clear();
 
     for (final entry in pending.entries) {
+      final pendingChat = _findChatById(entry.key);
+      if (pendingChat != null && isLargeGroupRealtimeChat(pendingChat)) {
+        continue;
+      }
       if (!_deliveryEndpointUnavailable) {
         final response = await _chatService.markAsDelivered(
           entry.key,
@@ -2059,6 +2144,21 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   }
 
   int _totalUnreadCount() => state.totalUnreadCount;
+
+  void _syncChatListSubscriptions(List<ChatItem> chats) {
+    if (chats.isEmpty) return;
+    final plan = planChatListSubscriptions(
+      chats,
+      activeChatId: _openChatId,
+    );
+    if (plan.unsubscribeIds.isNotEmpty) {
+      _wsService.unsubscribeChats(plan.unsubscribeIds);
+    }
+    final chatIds = _subscriptionChatIds(plan.subscribe);
+    if (chatIds.isNotEmpty) {
+      _wsService.subscribeChats(chatIds);
+    }
+  }
 
   List<String> _subscriptionChatIds(List<ChatItem> chats, {int? limit}) {
     if (chats.isEmpty) return const [];
@@ -2931,7 +3031,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
     final loadSpan = PerformanceTraceService.start('chat.loadFromServer');
     try {
       PerformanceTraceService.mark('chat.server_request_start');
-      final response = await _chatService.getChatList(pageSize: 50);
+      final response = await _chatService.getChatList(pageSize: 100);
       PerformanceTraceService.mark('chat.server_response');
 
       if (_isDisposed) return;
@@ -3042,11 +3142,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
           isInitialized: true,
         );
 
-        // 订阅所有会话（优先执行，确保实时消息）
-        if (chats.isNotEmpty) {
-          final chatIds = _subscriptionChatIds(chats);
-          _wsService.subscribeChats(chatIds);
-        }
+        _syncChatListSubscriptions(chats);
 
         // 异步写入 Isar，使用增量更新避免数据丢失
         unawaited(_saveChatListToWebCache(chats));
@@ -3161,7 +3257,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
 
     final refreshSpan = PerformanceTraceService.start('chat.silentRefresh');
     try {
-      final response = await _chatService.getChatList(pageSize: 50);
+      final response = await _chatService.getChatList(pageSize: 100);
 
       if (_isDisposed) return;
 
@@ -3275,11 +3371,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
           state = state.copyWith(isSilentLoading: false);
         }
 
-        // 订阅所有会话
-        if (chats.isNotEmpty) {
-          final chatIds = _subscriptionChatIds(chats);
-          _wsService.subscribeChats(chatIds);
-        }
+        _syncChatListSubscriptions(chats);
 
         // 异步写入 Isar
 
@@ -3469,6 +3561,7 @@ class ChatListNotifier extends StateNotifier<ChatListState> {
   void reset() {
     if (_isDisposed) return;
     _activeChatId = null;
+    _openChatId = null;
     _clearAllTyping();
     _recentMessageIds.clear();
     _recentMessageIdOrder.clear();

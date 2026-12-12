@@ -628,6 +628,7 @@ class ContactListNotifier extends StateNotifier<List<ContactItem>> {
       if (!serverCappedPage && batch.length < pageSize) break;
       page++;
       if (page > 50) break;
+      await Future<void>.delayed(const Duration(milliseconds: 350));
     }
 
     return _ContactFetchResult(contacts: allContacts, success: true);

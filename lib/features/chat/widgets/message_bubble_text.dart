@@ -66,18 +66,20 @@ extension _MessageBubbleText on MessageBubble {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (message.replyTo != null)
-                  _buildReplyPreview(context, textColor),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Flexible(
-                      child: _buildRichTextContent(context, textColor),
-                    ),
+            child: _desktopSelectableMessageText(
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (message.replyTo != null)
+                    _buildReplyPreview(context, textColor),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Flexible(
+                        child: _buildRichTextContent(context, textColor),
+                      ),
                     SizedBox(
                       width: message.isEdited
                           ? (isOutgoing ? 88 : 66)
@@ -85,7 +87,11 @@ extension _MessageBubbleText on MessageBubble {
                     ),
                   ],
                 ),
-              ],
+                ],
+              ),
+              messageId: message.id,
+              onSelected: onPartialTextSelected,
+              onSecondaryTapDown: onSecondaryTapDown,
             ),
           ),
           Positioned(
@@ -438,7 +444,7 @@ class _InteractiveMessageRichTextState
       decorationColor: Colors.blue,
     );
 
-    final linkMatches = LinkUtils.urlRegex.allMatches(text).toList();
+    final linkMatches = LinkUtils.locateLinks(text);
     final mentionMatches = _mentionRegex
         .allMatches(text)
         .where((match) => _isValidMessageMentionMatch(text, match))
@@ -464,33 +470,36 @@ class _InteractiveMessageRichTextState
           ? mentionMatches[mentionIdx]
           : null;
 
-      RegExpMatch? next;
-      var isLink = false;
+      final int nextStart;
+      final int nextEnd;
+      final String matchedText;
+      final bool isLink;
       if (nextLink != null &&
           (nextMention == null || nextLink.start <= nextMention.start)) {
-        next = nextLink;
+        nextStart = nextLink.start;
+        nextEnd = nextLink.end;
+        matchedText = nextLink.url;
         isLink = true;
         linkIdx++;
       } else if (nextMention != null) {
-        next = nextMention;
+        nextStart = nextMention.start;
+        nextEnd = nextMention.end;
+        matchedText = nextMention.group(0)!;
+        isLink = false;
         mentionIdx++;
-      }
-
-      if (next == null) {
+      } else {
         spans.add(TextSpan(text: text.substring(cursor), style: defaultStyle));
         break;
       }
 
-      if (next.start > cursor) {
+      if (nextStart > cursor) {
         spans.add(
           TextSpan(
-            text: text.substring(cursor, next.start),
+            text: text.substring(cursor, nextStart),
             style: defaultStyle,
           ),
         );
       }
-
-      final matchedText = next.group(0)!;
       final recognizer = TapGestureRecognizer()
         ..onTap = () {
           if (!mounted) return;
@@ -508,7 +517,7 @@ class _InteractiveMessageRichTextState
           recognizer: recognizer,
         ),
       );
-      cursor = next.end;
+      cursor = nextEnd;
     }
 
     return spans;
@@ -519,10 +528,161 @@ class _InteractiveMessageRichTextState
     if (!_hasAnimatedEmoji && !widget.hasInteractiveText) {
       return Text(widget.content, style: widget.defaultStyle);
     }
-    if (_hasAnimatedEmoji) {
-      return Text.rich(TextSpan(children: _spans));
+    return Text.rich(TextSpan(children: _spans));
+  }
+}
+
+String preferredMessageCopyText({
+  required String fullText,
+  required String? partialText,
+}) {
+  if (partialText != null && partialText.isNotEmpty) return partialText;
+  return fullText;
+}
+
+/// 高亮消失后不再留给下一次复制。右键清掉高亮的同一下，菜单仍可读到刚选的字。
+({
+  String? messageId,
+  String? text,
+  String? menuMessageId,
+  String? menuText,
+  bool scheduleMenuExpiry,
+}) rememberPartialMessageCopy({
+  required String? messageId,
+  required String? text,
+  required String? menuMessageId,
+  required String? menuText,
+  required String nextMessageId,
+  required String? nextText,
+}) {
+  if (nextText != null && nextText.isNotEmpty) {
+    return (
+      messageId: nextMessageId,
+      text: nextText,
+      menuMessageId: null,
+      menuText: null,
+      scheduleMenuExpiry: false,
+    );
+  }
+  if (messageId == nextMessageId && text != null && text.isNotEmpty) {
+    return (
+      messageId: null,
+      text: null,
+      menuMessageId: nextMessageId,
+      menuText: text,
+      scheduleMenuExpiry: true,
+    );
+  }
+  return (
+    messageId: messageId,
+    text: text,
+    menuMessageId: menuMessageId,
+    menuText: menuText,
+    scheduleMenuExpiry: false,
+  );
+}
+
+final ValueNotifier<Object?> _desktopTextSelectionOwner =
+    ValueNotifier<Object?>(null);
+
+Widget _desktopSelectableMessageText(
+  Widget child, {
+  required String messageId,
+  ValueChanged<String?>? onSelected,
+  void Function(TapDownDetails details)? onSecondaryTapDown,
+}) {
+  if (!PlatformUtils.isPhysicalDesktop) return child;
+  return _DesktopSelectableMessageText(
+    messageId: messageId,
+    onSelected: onSelected,
+    onSecondaryTapDown: onSecondaryTapDown,
+    child: child,
+  );
+}
+
+class _DesktopSelectableMessageText extends StatefulWidget {
+  final String messageId;
+  final Widget child;
+  final ValueChanged<String?>? onSelected;
+  final void Function(TapDownDetails details)? onSecondaryTapDown;
+
+  const _DesktopSelectableMessageText({
+    required this.messageId,
+    required this.child,
+    this.onSelected,
+    this.onSecondaryTapDown,
+  });
+
+  @override
+  State<_DesktopSelectableMessageText> createState() =>
+      _DesktopSelectableMessageTextState();
+}
+
+class _DesktopSelectableMessageTextState
+    extends State<_DesktopSelectableMessageText> {
+  final GlobalKey<SelectionAreaState> _areaKey =
+      GlobalKey<SelectionAreaState>();
+
+  @override
+  void initState() {
+    super.initState();
+    _desktopTextSelectionOwner.addListener(_onOwnerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _DesktopSelectableMessageText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.messageId != widget.messageId) {
+      _areaKey.currentState?.selectableRegion.clearSelection();
     }
-    return RichText(text: TextSpan(children: _spans));
+  }
+
+  @override
+  void dispose() {
+    _desktopTextSelectionOwner.removeListener(_onOwnerChanged);
+    if (_desktopTextSelectionOwner.value == this) {
+      _desktopTextSelectionOwner.value = null;
+    }
+    super.dispose();
+  }
+
+  void _onOwnerChanged() {
+    if (_desktopTextSelectionOwner.value == this) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _desktopTextSelectionOwner.value == this) return;
+      _areaKey.currentState?.selectableRegion.clearSelection();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultSelectionStyle(
+      selectionColor: const Color(0x664A90D9),
+      child: SelectionArea(
+        key: _areaKey,
+        onSelectionChanged: (content) {
+          final text = content?.plainText;
+          final selected = text == null || text.isEmpty ? null : text;
+          if (selected != null) {
+            _desktopTextSelectionOwner.value = this;
+          } else if (_desktopTextSelectionOwner.value == this) {
+            _desktopTextSelectionOwner.value = null;
+          }
+          widget.onSelected?.call(selected);
+        },
+        contextMenuBuilder: (context, state) {
+          final position = state.contextMenuAnchors.primaryAnchor;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            widget.onSecondaryTapDown?.call(
+              TapDownDetails(globalPosition: position),
+            );
+          });
+          return const SizedBox.shrink();
+        },
+        child: widget.child,
+      ),
+    );
   }
 }
 

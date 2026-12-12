@@ -616,7 +616,7 @@ class UserChat {
       avatar: avatarUrl,
       type: json['type'],
       username: json['username']?.toString(),
-      memberCount: json['member_count'] ?? 0,
+      memberCount: _readChatListMemberCount(json),
       emojiAvatar: json['emoji_avatar'],
       nicknameColor: json['nickname_color'],
       vipLevel: _parseVipLevel(vip['level']),
@@ -625,6 +625,18 @@ class UserChat {
       vipActive: vip['is_active'] == true,
     );
   }
+}
+
+int _readChatListMemberCount(Map<String, dynamic> json) {
+  final direct = json['member_count'];
+  if (direct is num && direct > 0) return direct.toInt();
+  final nested = json['chat'];
+  if (nested is Map) {
+    final nestedCount = nested['member_count'];
+    if (nestedCount is num && nestedCount > 0) return nestedCount.toInt();
+  }
+  if (direct is num) return direct.toInt();
+  return 0;
 }
 
 bool _isAmazonS3ObjectURL(String? value) {
@@ -1652,6 +1664,8 @@ class ChatService {
 
       guard++;
       if (guard >= 50) break;
+      // Keep the full list, but don't fire the remaining pages in one burst.
+      await Future<void>.delayed(const Duration(milliseconds: 350));
     }
 
     return ApiResponse(code: 0, message: 'success', data: allChats);

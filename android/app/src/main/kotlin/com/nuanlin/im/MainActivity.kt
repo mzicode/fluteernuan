@@ -7,7 +7,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.KeyguardManager
 import android.app.ActivityManager
-import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -155,6 +154,11 @@ class MainActivity : FlutterFragmentActivity() {
 
                     "applyPatch" -> {
                         launchPreparedApk(call.arguments, result)
+                    }
+
+                    "clearPendingInstall" -> {
+                        clearPendingApkInstall()
+                        result.success(true)
                     }
 
                     "retryPendingInstall" -> {
@@ -1036,7 +1040,7 @@ class MainActivity : FlutterFragmentActivity() {
                         "message" to "patch_params_invalid",
                     )
                     preparedError != null -> preparedError
-                    preparedFile != null -> launchSystemApkInstaller(preparedFile)
+                    preparedFile != null -> installDownloadedApk(preparedFile.absolutePath)
                     patchUrl.isNotBlank() -> openPatchUrl(patchUrl)
                     else -> mapOf(
                         "success" to false,
@@ -1144,8 +1148,41 @@ class MainActivity : FlutterFragmentActivity() {
         if (preparedError != null) {
             return preparedError
         }
-        // 对齐产品要求：下载完直接拉起系统安装页，不先跳「未知来源」授权页。
-        return launchSystemApkInstaller(prepared.file!!)
+        val installFile = prepared.file!!
+        if (!canRequestPackageInstalls()) {
+            savePendingApkInstall(installFile.absolutePath)
+            return openUnknownAppInstallSettings()
+        }
+        return launchSystemApkInstaller(installFile)
+    }
+
+    private fun canRequestPackageInstalls(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return true
+        }
+        return packageManager.canRequestPackageInstalls()
+    }
+
+    private fun openUnknownAppInstallSettings(): Map<String, Any> {
+        return try {
+            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+            Log.i("HotUpdate", "Opened unknown-app install settings")
+            mapOf(
+                "success" to false,
+                "requires_restart" to false,
+                "message" to "android_install_permission_required",
+            )
+        } catch (t: Throwable) {
+            Log.e("HotUpdate", "Open unknown-app install settings failed", t)
+            mapOf(
+                "success" to false,
+                "requires_restart" to false,
+                "message" to "android_install_permission_settings_failed:${t.message ?: "unknown"}",
+            )
+        }
     }
 
     private fun prepareInstallableApk(source: File): File {
@@ -1185,6 +1222,10 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun launchSystemApkInstaller(file: File): Map<String, Any> {
+        if (!canRequestPackageInstalls()) {
+            savePendingApkInstall(file.absolutePath)
+            return openUnknownAppInstallSettings()
+        }
         return try {
             val authority = "$packageName.provider"
             val uri = FileProvider.getUriForFile(this, authority, file)
@@ -1199,9 +1240,6 @@ class MainActivity : FlutterFragmentActivity() {
                 putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
                 putExtra(Intent.EXTRA_INSTALLER_PACKAGE_NAME, packageName)
             }
-
-            // Android 11+ 包可见性可能导致 resolveActivity==null，不能据此放弃安装。
-            // 下载完成后必须主动 startActivity 拉起系统安装器。
             try {
                 grantUriPermission(
                     "com.android.packageinstaller",
@@ -1218,7 +1256,6 @@ class MainActivity : FlutterFragmentActivity() {
                 )
             } catch (_: Throwable) {
             }
-
             startActivity(intent)
             clearPendingApkInstall()
             Log.i("HotUpdate", "System APK installer launched: ${file.absolutePath}")
@@ -1227,15 +1264,11 @@ class MainActivity : FlutterFragmentActivity() {
                 "requires_restart" to true,
                 "message" to "android_installer_opened",
             )
-        } catch (t: ActivityNotFoundException) {
-            Log.e("HotUpdate", "APK installer activity not found", t)
-            mapOf(
-                "success" to false,
-                "requires_restart" to false,
-                "message" to "android_installer_not_found",
-            )
         } catch (t: Throwable) {
-            // 不跳未知来源设置页；直接把失败原因回给上层，由用户在系统安装页自行处理。
+            if (!canRequestPackageInstalls()) {
+                savePendingApkInstall(file.absolutePath)
+                return openUnknownAppInstallSettings()
+            }
             Log.e("HotUpdate", "Launch APK installer failed", t)
             mapOf(
                 "success" to false,
@@ -1327,8 +1360,8 @@ class MainActivity : FlutterFragmentActivity() {
                 Context.MODE_PRIVATE,
             ).getString(pendingApkInstallPathKey, null)?.trim().orEmpty()
             if (latestPath.isEmpty()) return@postDelayed
+            if (!canRequestPackageInstalls()) return@postDelayed
 
-            // 同样直接拉安装器，不检查/跳转未知来源权限页。
             val result = installDownloadedApk(latestPath)
             if (result["success"] == true) {
                 Log.i("HotUpdate", "Pending APK install resumed successfully")

@@ -11,8 +11,11 @@ extension _ChatDetailPageFlow on _ChatDetailPageState {
     _hasCleanedUp = true;
     // 标记不再活跃，停止发送已读回执
     ref.read(messageListProvider(widget.chatId).notifier).setActive(false);
-    // 清除活跃聊天 ID
+    _rememberOversizedGroup();
+    // 清除活跃聊天 ID。打开中的大群订阅单独记，这里才真正离开页面。
     ref.read(chatListProvider.notifier).setActiveChatId(null);
+    ref.read(chatListProvider.notifier).clearOpenChatId(widget.chatId);
+    _unsubscribeOversizedGroup();
   }
 
   /// 处理返回按钮点击

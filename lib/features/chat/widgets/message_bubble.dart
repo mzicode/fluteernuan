@@ -159,6 +159,9 @@ class MessageBubble extends StatelessWidget {
   final bool translationLoading;
   final Future<void> Function(String messageId, String data)? onBotCallback;
 
+  /// 桌面端拖选消息文字后的选中内容。空表示这次选区已取消。
+  final ValueChanged<String?>? onPartialTextSelected;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -186,6 +189,7 @@ class MessageBubble extends StatelessWidget {
     this.translationText,
     this.translationLoading = false,
     this.onBotCallback,
+    this.onPartialTextSelected,
   });
 
   String _localizedText(
@@ -478,13 +482,18 @@ class MessageBubble extends StatelessWidget {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  translation,
-                  style: TextStyle(
-                    color: isDark ? Colors.white : Colors.black87,
-                    fontSize: messageFontSize,
-                    height: 1.35,
+                _desktopSelectableMessageText(
+                  Text(
+                    translation,
+                    style: TextStyle(
+                      color: isDark ? Colors.white : Colors.black87,
+                      fontSize: messageFontSize,
+                      height: 1.35,
+                    ),
                   ),
+                  messageId: message.id,
+                  onSelected: onPartialTextSelected,
+                  onSecondaryTapDown: onSecondaryTapDown,
                 ),
                 const SizedBox(height: 7),
                 Row(
@@ -711,6 +720,8 @@ class MessageBubble extends StatelessWidget {
       isOutgoing: isOutgoing,
       bubbleRadius: _getBubbleRadius(isOutgoing),
       buildStatusIcon: () => _buildStatusIcon(timeColor),
+      onPartialTextSelected: onPartialTextSelected,
+      onSecondaryTapDown: onSecondaryTapDown,
     );
   }
 

@@ -102,7 +102,9 @@ class _RetryableChatNetworkImageState
       await ref
           .read(messageListProvider(widget.chatId).notifier)
           .refreshPrivateMediaAccess(
-            forceRefresh: true,
+            // An empty URL is waiting on the window scan. Forcing here
+            // starts a second access-urls call for the same images.
+            forceRefresh: !auto || _hasImageUrl,
             mediaIds: <String>[widget.mediaId ?? ''],
           );
     } catch (error) {

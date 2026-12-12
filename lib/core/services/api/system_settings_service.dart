@@ -684,6 +684,7 @@ class SystemSettingsService {
 
   // 进程内缓存优先，其次读取 30 分钟有效的持久化缓存，最后才请求服务端。
   SystemSettings? _cachedSettings;
+  Future<SystemSettings>? _settingsInFlight;
 
   SystemSettings? get cachedSettings => _cachedSettings;
 
@@ -718,6 +719,9 @@ class SystemSettingsService {
     if (_cachedSettings != null && !forceRefresh) {
       return _cachedSettings!;
     }
+    if (cancelToken == null && _settingsInFlight != null) {
+      return _settingsInFlight!;
+    }
 
     if (!forceRefresh) {
       final cached = await _loadFromCache();
@@ -728,6 +732,21 @@ class SystemSettingsService {
       }
     }
 
+    if (cancelToken == null) {
+      final future = _requestSettings();
+      _settingsInFlight = future;
+      try {
+        return await future;
+      } finally {
+        if (identical(_settingsInFlight, future)) {
+          _settingsInFlight = null;
+        }
+      }
+    }
+    return _requestSettings(cancelToken: cancelToken);
+  }
+
+  Future<SystemSettings> _requestSettings({CancelToken? cancelToken}) async {
     try {
       final response = cancelToken == null
           ? await _apiClient.get<Map<String, dynamic>>(

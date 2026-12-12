@@ -725,7 +725,8 @@ class HotUpdateSdkAdapter {
       );
       await Future<void>.delayed(const Duration(milliseconds: 32));
 
-      // 下载+校验完成后必须直接拉起系统安装器，不走未知来源授权页。
+      // 已有安装权限时直接拉起系统安装器。没有权限时由原生页去授权，
+      // 用户允许并返回后，原生 onResume 会立刻继续安装。
       return _launchAndroidInstaller(
         localFilePath: file.path,
         fileName: fileName,
@@ -746,6 +747,15 @@ class HotUpdateSdkAdapter {
         requiresRestart: false,
         message: e.toString(),
       );
+    }
+  }
+
+  /// 用户点「稍后」时清掉待安装包，避免下次回到前台又弹出安装器。
+  Future<void> clearPendingInstall() async {
+    try {
+      await _channel.invokeMethod<dynamic>('clearPendingInstall');
+    } catch (e) {
+      debugPrint('[HotUpdateSDK] clear pending install failed: $e');
     }
   }
 

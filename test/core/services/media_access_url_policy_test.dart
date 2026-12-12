@@ -66,4 +66,64 @@ void main() {
       isFalse,
     );
   });
+
+  test('skips access refresh when the message already has a fixed URL', () {
+    expect(
+      mediaIdsNeedingAccessRefresh(
+        mediaId: 'fixed-image',
+        mediaUrl: 'https://web.cybndo.com/api/v1/media/file/fixed-image.jpg',
+        thumbnailMediaId: 'fixed-thumb',
+        thumbnailUrl:
+            'https://web.cybndo.com/api/v1/media/file/fixed-thumb.jpg',
+      ),
+      isEmpty,
+    );
+    expect(
+      mediaIdsNeedingAccessRefresh(
+        mediaId: 'private-image',
+        mediaUrl: 'https://bucket.s3.amazonaws.com/object.jpg',
+        thumbnailMediaId: 'fixed-thumb',
+        thumbnailUrl:
+            'https://web.cybndo.com/api/v1/media/file/fixed-thumb.jpg',
+      ),
+      {'private-image'},
+    );
+    expect(
+      mediaIdsNeedingAccessRefresh(
+        mediaId: 'pending-image',
+        mediaUrl: null,
+        thumbnailMediaId: null,
+        thumbnailUrl: null,
+      ),
+      {'pending-image'},
+    );
+    expect(
+      mediaIdsNeedingAccessRefresh(
+        mediaId: 'same-image',
+        mediaUrl: 'https://web.cybndo.com/api/v1/media/file/same-image.jpg',
+        thumbnailMediaId: 'same-image',
+        thumbnailUrl: null,
+      ),
+      isEmpty,
+    );
+    expect(
+      mediaIdsNeedingAccessRefresh(
+        mediaId: 'original',
+        mediaUrl: 'https://bucket.s3.amazonaws.com/original.jpg',
+        thumbnailMediaId: 'poster',
+        thumbnailUrl: 'https://web.cybndo.com/api/v1/media/file/poster.jpg',
+      ),
+      {'original'},
+    );
+    expect(
+      mediaIdsNeedingAccessRefresh(
+        mediaId: 'signed-image',
+        mediaUrl:
+            'https://bucket.s3.amazonaws.com/object.jpg?X-Amz-Signature=abc',
+        thumbnailMediaId: null,
+        thumbnailUrl: null,
+      ),
+      isEmpty,
+    );
+  });
 }

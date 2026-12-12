@@ -80,16 +80,15 @@ import '../utils/message_revoke_policy.dart';
 import '../utils/message_read_visibility.dart';
 import '../utils/forward_target_filter.dart';
 import '../../../core/utils/clipboard_image.dart';
+import '../../../core/utils/link_utils.dart';
 import '../../../core/utils/image_compress_util.dart';
 import '../../../core/utils/outgoing_media_format.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../pages/favorite_messages_page.dart';
-import '../pages/message_detail_page.dart';
 import 'chat_video_recorder_page.dart';
 import 'message_search_page.dart';
 import 'report_page.dart';
 import '../services/favorite_message_service.dart';
-import '../services/message_detail_service.dart';
 part 'chat_detail_models.dart';
 part 'chat_detail_attachment_sheet.dart';
 part 'chat_detail_feedback_widgets.dart';
@@ -131,7 +130,6 @@ part 'chat_detail_forward_actions.dart';
 part 'chat_detail_desktop_file_actions.dart';
 part 'chat_detail_edit_delete_actions.dart';
 part 'chat_detail_message_actions.dart';
-part 'chat_detail_message_details.dart';
 part 'chat_detail_page_flow.dart';
 part 'chat_detail_session_actions.dart';
 part 'chat_detail_send_actions.dart';
@@ -209,6 +207,14 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
   final Set<String> _selectedMessageIds = {};
   bool _isForwardingMessages = false;
 
+  // 桌面端当前高亮。右键清掉高亮时，菜单只在接下来两帧内还能读到这段字。
+  String? _partialCopyMessageId;
+  String? _partialCopyText;
+  String? _menuPartialMessageId;
+  String? _menuPartialText;
+  int _menuPartialToken = 0;
+  DateTime? _lastMessageMenuOpenedAt;
+
   // 键盘收起防抖
   Timer? _keyboardDismissTimer;
   bool _isLoadingMore = false;
@@ -260,6 +266,10 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
   Timer? _typingTimer;
   Timer? _draftSaveTimer;
   bool _isTyping = false;
+  bool _oversizedGroupRealtime = false;
+  bool _oversizedGroupUnsubscribed = false;
+  bool _memberCountRemembered = false;
+  bool _memberCountWriteScheduled = false;
 
   // 其他用户的输入状态 {userId: nickname}，通过局部 ValueNotifier 节流驱动副标题，避免大群频繁整页 setState
   final Map<String, String> _typingUsers = {};
@@ -350,6 +360,7 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
   void initState() {
     super.initState();
     _chatListNotifier = ref.read(chatListProvider.notifier);
+    _chatListNotifier.setOpenChatId(widget.chatId);
     _voiceRecordService = ref.read(voiceRecordProvider.notifier);
     _favoriteMessageService = FavoriteMessageService(
       apiClient: ref.read(apiClientProvider),
@@ -381,6 +392,7 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
     _scrollController.addListener(this._onScroll);
     // 监听输入变化发送 typing 状态
     _inputController.addListener(this._onInputChanged);
+    _inputFocusNode.addListener(this._onInputFocusChanged);
     // Web/桌面：注册 Ctrl+V 粘贴图片快捷键
     HardwareKeyboard.instance.addHandler(this._handleKeyEvent);
     // 立即启动消息加载，避免首帧只显示聊天背景后再闪出消息。
@@ -392,6 +404,7 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
       this._setupTypingListener();
       // 标记当前正在查看的聊天，防止新消息误加未读
       ref.read(chatListProvider.notifier).setActiveChatId(widget.chatId);
+      this._rememberOversizedGroup();
       // 主动订阅当前会话的 WS 推送（不依赖列表加载完成才订阅）
       ref.read(webSocketServiceProvider.notifier).subscribeChats([
         widget.chatId,
@@ -496,10 +509,50 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
     }
   }
 
+  void _rememberOversizedGroup() {
+    if (!mounted || widget.chatType == ChatType.private) return;
+    var count = 0;
+    for (final chat in ref.read(chatListProvider).allChats) {
+      if (chat.id != widget.chatId) continue;
+      count = chat.memberCount;
+      break;
+    }
+    final detailCount =
+        ref.read(chatDetailProvider(widget.chatId)).valueOrNull?.memberCount ??
+            0;
+    if (detailCount > count) count = detailCount;
+    _oversizedGroupRealtime = count > kLargeGroupRealtimeMemberLimit;
+    if (count <= kLargeGroupRealtimeMemberLimit ||
+        _memberCountRemembered ||
+        _memberCountWriteScheduled) {
+      return;
+    }
+    _memberCountWriteScheduled = true;
+    final chatId = widget.chatId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _memberCountWriteScheduled = false;
+      if (!mounted) return;
+      final saved = ref.read(chatListProvider.notifier).rememberMemberCount(
+            chatId,
+            count,
+          );
+      if (saved) _memberCountRemembered = true;
+    });
+  }
+
+  void _unsubscribeOversizedGroup() {
+    if (!_oversizedGroupRealtime || _oversizedGroupUnsubscribed) return;
+    final ws = _wsService;
+    if (ws == null) return;
+    _oversizedGroupUnsubscribed = true;
+    ws.unsubscribeChats([widget.chatId]);
+  }
+
   void _stopTyping() {
     if (_isTyping) {
       _isTyping = false;
       _typingTimer?.cancel();
+      if (_oversizedGroupRealtime) return;
       // 使用缓存的 WebSocket 服务（避免在 dispose 后使用 ref）
       _wsService?.sendTyping(widget.chatId, isTyping: false);
     }
@@ -517,8 +570,10 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
     // 移除生命周期观察者
     WidgetsBinding.instance.removeObserver(this);
 
-    // 停止 typing 状态
+    // 停止 typing 状态。超过 500 人的群离开页面后取消订阅。
     _stopTyping();
+    _chatListNotifier.clearOpenChatId(widget.chatId);
+    _unsubscribeOversizedGroup();
 
     // 取消定时器
     _keyboardDismissTimer?.cancel();
@@ -593,6 +648,7 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
 
     // 移除输入监听器
     _inputController.removeListener(this._onInputChanged);
+    _inputFocusNode.removeListener(this._onInputFocusChanged);
 
     // 清理输入相关
     _typingSubtitleNotifier.dispose();

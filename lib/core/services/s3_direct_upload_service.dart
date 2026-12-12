@@ -64,6 +64,41 @@ bool isFixedSameOriginMediaAccessUrl(String? value) {
   return path.contains('/media/');
 }
 
+/// Media ids that still need `/media/access-urls`.
+/// A fixed same-origin URL is already displayable, so that id is not re-signed.
+Set<String> mediaIdsNeedingAccessRefresh({
+  required String? mediaId,
+  required String? mediaUrl,
+  required String? thumbnailMediaId,
+  required String? thumbnailUrl,
+}) {
+  final unresolved = <String>{};
+  final fixed = <String>{};
+
+  void consider(String? rawId, String? rawUrl) {
+    final id = rawId?.trim() ?? '';
+    if (id.isEmpty) return;
+    final normalized = ApiConfig.getMediaUrl(rawUrl);
+    // Empty and unsigned private URLs still need a signature. A URL the
+    // bubble can already render does not.
+    if (normalized.isNotEmpty &&
+        !shouldDeferUnsignedPrivateMediaUrl(
+          mediaId: id,
+          normalizedUrl: normalized,
+        )) {
+      fixed.add(id);
+      return;
+    }
+    unresolved.add(id);
+  }
+
+  consider(mediaId, mediaUrl);
+  consider(thumbnailMediaId, thumbnailUrl);
+  // The same id can appear as both the image and an empty thumbnail.
+  // One fixed URL is enough; do not send that id again.
+  return unresolved.difference(fixed);
+}
+
 /// Defer unsigned private object URLs until access-urls resolves.
 /// Allow signed URLs and fixed same-origin media access URLs immediately.
 bool shouldDeferUnsignedPrivateMediaUrl({

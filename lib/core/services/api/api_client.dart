@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'windows_auth_storage.dart';
 import '../../i18n/app_localizations.dart';
 import '../desktop/desktop_instance_service.dart';
 import '../../utils/platform_utils.dart';
@@ -1285,8 +1286,9 @@ final apiClientProvider = Provider<ApiClient>((ref) {
 
 /// 认证信息持久化适配器。
 ///
-/// 原生端 Token 使用系统安全存储；Web 无对应能力，只能回退到
-/// SharedPreferences。用户资料另有偏好缓存供冷启动恢复，不能视为密钥材料。
+/// 手机和 macOS 的 Token 使用系统安全存储。Windows 与 Web 直接使用
+/// SharedPreferences，避免系统加密接口失败时把登录阻断。
+/// 用户资料另有偏好缓存供冷启动恢复，不能视为密钥材料。
 class TokenStorage {
   static String get _tokenKey =>
       DesktopInstanceService.instance.storageKey('auth_token');
@@ -1309,7 +1311,50 @@ class TokenStorage {
       PlatformUtils.isWeb || (_smokeTest && PlatformUtils.isMacOS);
 
   static bool get _usesPreferencesFallback =>
-      _usesPreferencesOnly || _macKeychainUnavailable;
+      _usesPreferencesOnly ||
+      _macKeychainUnavailable ||
+      PlatformUtils.isWindows;
+
+  static Future<void>? _windowsStoragePreparation;
+
+  static Future<void> _prepareWindowsStorage() {
+    if (!PlatformUtils.isWindows) return Future<void>.value();
+    final current = _windowsStoragePreparation;
+    if (current != null) return current;
+    final run = _retireWindowsSecureStorage();
+    _windowsStoragePreparation = run;
+    return run;
+  }
+
+  /// Windows 只切换一次：删掉旧加密文件和旧登录键，之后只使用偏好存储。
+  static Future<void> _retireWindowsSecureStorage() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(windowsAuthPreferencesFlag) == true) return;
+      try {
+        await deleteWindowsLegacySecureFile();
+      } catch (error) {
+        debugPrint(
+          '[TokenStorage] Windows legacy secure file cleanup failed: $error',
+        );
+      }
+      final legacyKeys = prefs
+          .getKeys()
+          .where(isWindowsLegacyAuthPreferenceKey)
+          .toList(growable: false);
+      for (final key in legacyKeys) {
+        await prefs.remove(key);
+      }
+      final saved = await prefs.setBool(windowsAuthPreferencesFlag, true);
+      if (!saved) {
+        debugPrint('[TokenStorage] Windows auth storage flag was not saved');
+        _windowsStoragePreparation = null;
+      }
+    } catch (error) {
+      debugPrint('[TokenStorage] Windows auth storage reset failed: $error');
+      _windowsStoragePreparation = null;
+    }
+  }
 
   static bool _enableMacKeychainFallback(Object error) {
     if (!PlatformUtils.isMacOS || !isMissingKeychainEntitlementError(error)) {
@@ -1334,6 +1379,7 @@ class TokenStorage {
   );
 
   static Future<void> saveToken(String token) async {
+    await _prepareWindowsStorage();
     if (_usesPreferencesFallback) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_tokenKey, token);
@@ -1352,6 +1398,7 @@ class TokenStorage {
     required String username,
     required String password,
   }) async {
+    await _prepareWindowsStorage();
     if (_usesPreferencesFallback) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_rememberedUsernameKey, username);
@@ -1373,6 +1420,7 @@ class TokenStorage {
 
   static Future<({String username, String password})?>
       getRememberedCredentials() async {
+    await _prepareWindowsStorage();
     try {
       String? username;
       String? password;
@@ -1407,6 +1455,7 @@ class TokenStorage {
   }
 
   static Future<void> clearRememberedCredentials() async {
+    await _prepareWindowsStorage();
     if (_usesPreferencesFallback) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_rememberedUsernameKey);
@@ -1427,6 +1476,7 @@ class TokenStorage {
   }
 
   static Future<String?> getToken() async {
+    await _prepareWindowsStorage();
     if (_usesPreferencesFallback) {
       final prefs = await SharedPreferences.getInstance();
       return prefs.getString(_tokenKey);
@@ -1450,6 +1500,7 @@ class TokenStorage {
   }
 
   static Future<void> saveUserId(String userId) async {
+    await _prepareWindowsStorage();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_userIdKey, userId);
     if (_usesPreferencesFallback) {
@@ -1463,6 +1514,7 @@ class TokenStorage {
   }
 
   static Future<String?> getUserId() async {
+    await _prepareWindowsStorage();
     final prefs = await SharedPreferences.getInstance();
     final cached = prefs.getString(_userIdKey);
     if (cached != null && cached.isNotEmpty) {
@@ -1478,6 +1530,7 @@ class TokenStorage {
   }
 
   static Future<void> saveUserData(Map<String, dynamic> userData) async {
+    await _prepareWindowsStorage();
     final value = jsonEncode(userData);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_userDataKey, value);
@@ -1492,6 +1545,7 @@ class TokenStorage {
   }
 
   static Future<Map<String, dynamic>?> getUserData() async {
+    await _prepareWindowsStorage();
     final prefs = await SharedPreferences.getInstance();
     var value = prefs.getString(_userDataKey);
     if ((value == null || value.isEmpty) && !_usesPreferencesFallback) {
@@ -1517,6 +1571,7 @@ class TokenStorage {
 
   /// 清除所有存储的凭证（使用 Future.wait 并行执行）
   static Future<void> clear() async {
+    await _prepareWindowsStorage();
     // 退出登录必须同时覆盖新旧存储位置，防止迁移中断后残留凭证被再次恢复。
     // 并行清除安全存储（非 Web 平台）
     if (!_usesPreferencesFallback) {
@@ -1548,6 +1603,7 @@ class TokenStorage {
 
   /// 迁移旧的 SharedPreferences token 到安全存储
   static Future<void> migrateFromSharedPreferences() async {
+    await _prepareWindowsStorage();
     if (_usesPreferencesFallback) return;
     try {
       final prefs = await SharedPreferences.getInstance();

@@ -138,11 +138,19 @@ extension _ChatDetailMessageListHelpers on _ChatDetailPageState {
             color: Colors.black.withOpacity(0.15),
             borderRadius: BorderRadius.circular(16),
           ),
-          child: Text(
-            displayText,
-            style: const TextStyle(fontSize: 13, color: Colors.white70),
-            textAlign: TextAlign.center,
-          ),
+          child: PlatformUtils.isPhysicalDesktop
+              ? SelectionArea(
+                  child: Text(
+                    displayText,
+                    style: const TextStyle(fontSize: 13, color: Colors.white70),
+                    textAlign: TextAlign.center,
+                  ),
+                )
+              : Text(
+                  displayText,
+                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                  textAlign: TextAlign.center,
+                ),
         ),
       ),
     );

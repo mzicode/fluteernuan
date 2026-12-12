@@ -68,8 +68,8 @@ class MessageContextMenu extends StatefulWidget {
   final Function(String emoji)? onReaction;
   final VoidCallback? onReply;
   final VoidCallback? onCopy;
+  final VoidCallback? onCopyLink;
   final VoidCallback? onForward;
-  final VoidCallback? onDetails;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
   final VoidCallback? onRevoke;
@@ -91,8 +91,8 @@ class MessageContextMenu extends StatefulWidget {
     this.onReaction,
     this.onReply,
     this.onCopy,
+    this.onCopyLink,
     this.onForward,
-    this.onDetails,
     this.onEdit,
     this.onDelete,
     this.onRevoke,
@@ -514,22 +514,22 @@ class _MessageContextMenuState extends State<MessageContextMenu>
           title: l10n.copy,
           onTap: () => _handleAction(widget.onCopy),
         ),
+      if (widget.onCopyLink != null)
+        _MobileMenuAction(
+          icon: Icons.link_rounded,
+          title: _messageContextText(
+            context,
+            zhCN: '复制链接',
+            zhTW: '複製連結',
+            en: 'Copy link',
+          ),
+          onTap: () => _handleAction(widget.onCopyLink),
+        ),
       if (widget.onForward != null)
         _MobileMenuAction(
           icon: Icons.shortcut_rounded,
           title: l10n.forward,
           onTap: () => _handleAction(widget.onForward),
-        ),
-      if (widget.onDetails != null)
-        _MobileMenuAction(
-          icon: Icons.info_outline_rounded,
-          title: _messageContextText(
-            context,
-            zhCN: '消息详情',
-            zhTW: '訊息詳情',
-            en: 'Message details',
-          ),
-          onTap: () => _handleAction(widget.onDetails),
         ),
       if (isMediaMessage)
         _MobileMenuAction(
@@ -1297,22 +1297,22 @@ class _MessageContextMenuState extends State<MessageContextMenu>
           title: l10n.copy,
           onTap: () => _handleAction(widget.onCopy),
         ),
+      if (widget.onCopyLink != null)
+        _MobileMenuAction(
+          icon: Icons.link_rounded,
+          title: _messageContextText(
+            context,
+            zhCN: '复制链接',
+            zhTW: '複製連結',
+            en: 'Copy link',
+          ),
+          onTap: () => _handleAction(widget.onCopyLink),
+        ),
       if (widget.onForward != null)
         _MobileMenuAction(
           icon: Icons.shortcut_rounded,
           title: l10n.forward,
           onTap: () => _handleAction(widget.onForward),
-        ),
-      if (widget.onDetails != null)
-        _MobileMenuAction(
-          icon: Icons.info_outline_rounded,
-          title: _messageContextText(
-            context,
-            zhCN: '消息详情',
-            zhTW: '訊息詳情',
-            en: 'Message details',
-          ),
-          onTap: () => _handleAction(widget.onDetails),
         ),
       if (message.isOutgoing &&
           message.type != MessageItemType.redPacket &&
@@ -1942,8 +1942,8 @@ Future<void> showMessageContextMenu({
   Function(String emoji)? onReaction,
   VoidCallback? onReply,
   VoidCallback? onCopy,
+  VoidCallback? onCopyLink,
   VoidCallback? onForward,
-  VoidCallback? onDetails,
   VoidCallback? onEdit,
   VoidCallback? onDelete,
   VoidCallback? onRevoke,
@@ -1969,8 +1969,8 @@ Future<void> showMessageContextMenu({
       onReaction: onReaction,
       onReply: onReply,
       onCopy: onCopy,
+      onCopyLink: onCopyLink,
       onForward: onForward,
-      onDetails: onDetails,
       onEdit: onEdit,
       onDelete: onDelete,
       onRevoke: onRevoke,

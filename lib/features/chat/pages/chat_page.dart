@@ -188,8 +188,7 @@ class _ChatPageState extends ConsumerState<ChatPage>
           if (!mounted) return;
           final settingsService = ref.read(systemSettingsServiceProvider);
           try {
-            final settings =
-                await settingsService.getSettings(forceRefresh: true);
+            final settings = await settingsService.getSettings();
             if (!mounted || !settings.newUserFollowOfficial) return;
           } catch (error) {
             debugPrint(

@@ -65,6 +65,7 @@ class ChatInputBar extends StatefulWidget {
 
 class _ChatInputBarState extends State<ChatInputBar> {
   bool _hasText = false;
+  bool _emojiPanelMounted = false;
   final GlobalKey _emojiButtonKey = GlobalKey();
   OverlayEntry? _emojiOverlay;
 
@@ -89,7 +90,16 @@ class _ChatInputBarState extends State<ChatInputBar> {
   @override
   void initState() {
     super.initState();
+    _emojiPanelMounted = widget.showEmojiPicker;
     widget.controller.addListener(_onTextChanged);
+  }
+
+  @override
+  void didUpdateWidget(ChatInputBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.showEmojiPicker) {
+      _emojiPanelMounted = true;
+    }
   }
 
   @override
@@ -470,15 +480,15 @@ class _ChatInputBarState extends State<ChatInputBar> {
         ),
 
         // 表情选择器（仅移动端显示）
-        if (!_isDesktop)
+        if (!_isDesktop && _emojiPanelMounted)
           AnimatedContainer(
             duration: const Duration(milliseconds: 180),
             curve: Curves.easeOutCubic,
             height: widget.showEmojiPicker ? 280 : 0,
             child: TickerMode(
-              // Animated emoji tiles remain mounted so the selected tab and
-              // scroll position survive closing the panel. They must not keep
-              // scheduling invisible frames while the panel height is zero.
+              // Mount the panel on first open, then keep it so the selected
+              // tab and scroll position survive closing. Hidden tiles must
+              // not keep scheduling frames or fetching the emoji store.
               enabled: widget.showEmojiPicker,
               child: IgnorePointer(
                 ignoring: !widget.showEmojiPicker,

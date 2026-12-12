@@ -43,7 +43,10 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
     if (_needsPrivateAccess(widget.message)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_needsPrivateAccess(_latestMessage())) return;
-        unawaited(_refreshPrivateMedia(evictThumbnail: true));
+        unawaited(_refreshPrivateMedia(
+          evictThumbnail: true,
+          forceRefresh: false,
+        ));
       });
     }
   }
@@ -190,10 +193,16 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
     );
   }
 
-  Future<void> _refreshPrivateMedia({bool evictThumbnail = false}) {
+  Future<void> _refreshPrivateMedia({
+    bool evictThumbnail = false,
+    bool forceRefresh = true,
+  }) {
     final existing = _refreshInFlight;
     if (existing != null) return existing;
-    final future = _refreshPrivateMediaBody(evictThumbnail: evictThumbnail);
+    final future = _refreshPrivateMediaBody(
+      evictThumbnail: evictThumbnail,
+      forceRefresh: forceRefresh,
+    );
     _refreshInFlight = future;
     return future.whenComplete(() {
       if (identical(_refreshInFlight, future)) {
@@ -202,7 +211,10 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
     });
   }
 
-  Future<void> _refreshPrivateMediaBody({required bool evictThumbnail}) async {
+  Future<void> _refreshPrivateMediaBody({
+    required bool evictThumbnail,
+    required bool forceRefresh,
+  }) async {
     final chatId = widget.message.chatId;
     if (chatId.isEmpty) return;
     try {
@@ -214,7 +226,7 @@ class _VideoBubbleWidgetState extends State<_VideoBubbleWidget>
       await ProviderScope.containerOf(context, listen: false)
           .read(messageListProvider(chatId).notifier)
           .refreshPrivateMediaAccess(
-            forceRefresh: true,
+            forceRefresh: forceRefresh,
             mediaIds: <String>[
               latest.mediaId ?? '',
               latest.thumbnailMediaId ?? '',
