@@ -12,8 +12,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:pointycastle/export.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../i18n/app_localizations.dart';
+import '../../utils/platform_utils.dart';
 import '../api/api_client.dart';
 import '../device_service.dart';
 import 'e2ee_models.dart';
@@ -67,16 +69,82 @@ final e2eeServiceProvider = Provider<E2EEService>((ref) {
   return E2EEService(api);
 });
 
-// 关键声明：E2EE 服务把设备身份、会话密钥和消息加解密串成完整链路，任何密钥校验失败都禁止降级成明文。
-class E2EEService {
-  static const _algo = 'rsa-oaep-2048+aes-256-cbc+hmac-sha256';
-  static const _publicAlgo = 'rsa-jwk-oaep-2048';
-  static const _storage = FlutterSecureStorage(
+class _ResilientE2EEStorage {
+  static const _secure = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
     iOptions: IOSOptions(
       accessibility: KeychainAccessibility.first_unlock_this_device,
     ),
   );
+  static const String _prefsPrefix = 'e2ee_kv_';
+  bool _usePrefsFallback = false;
+
+  bool get _preferPrefs =>
+      PlatformUtils.isWeb || PlatformUtils.isWindows || _usePrefsFallback;
+
+  Future<String?> read({required String key}) async {
+    if (_preferPrefs) {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString('$_prefsPrefix$key');
+    }
+    try {
+      return await _secure.read(key: key);
+    } catch (e) {
+      _usePrefsFallback = true;
+      debugPrint(
+        '[E2EE] Secure storage read failed ($e); falling back to SharedPreferences',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString('$_prefsPrefix$key');
+    }
+  }
+
+  Future<void> write({required String key, required String? value}) async {
+    if (value == null) {
+      await delete(key: key);
+      return;
+    }
+    if (_preferPrefs) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('$_prefsPrefix$key', value);
+      return;
+    }
+    try {
+      await _secure.write(key: key, value: value);
+    } catch (e) {
+      _usePrefsFallback = true;
+      debugPrint(
+        '[E2EE] Secure storage write failed ($e); falling back to SharedPreferences',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('$_prefsPrefix$key', value);
+    }
+  }
+
+  Future<void> delete({required String key}) async {
+    if (_preferPrefs) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('$_prefsPrefix$key');
+      return;
+    }
+    try {
+      await _secure.delete(key: key);
+    } catch (e) {
+      _usePrefsFallback = true;
+      debugPrint(
+        '[E2EE] Secure storage delete failed ($e); falling back to SharedPreferences',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('$_prefsPrefix$key');
+    }
+  }
+}
+
+// 关键声明：E2EE 服务把设备身份、会话密钥和消息加解密串成完整链路，任何密钥校验失败都禁止降级成明文。
+class E2EEService {
+  static const _algo = 'rsa-oaep-2048+aes-256-cbc+hmac-sha256';
+  static const _publicAlgo = 'rsa-jwk-oaep-2048';
+  static final _storage = _ResilientE2EEStorage();
 
   final ApiClient _api;
 

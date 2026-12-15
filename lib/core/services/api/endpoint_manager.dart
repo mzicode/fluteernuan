@@ -259,6 +259,8 @@ class EndpointManager {
   EndpointBootstrapConfig _config = EndpointBootstrapConfig.fallback();
   String _apiServerUrl = fallbackServerUrl;
   String _wsUrl = fallbackWsUrl;
+  String? _lastPersistedApiUrl;
+  String? _lastPersistedWsUrl;
   bool _initialized = false;
   bool _initializing = false;
   Future<void>? _refreshFuture;
@@ -349,23 +351,43 @@ class EndpointManager {
   Future<void> markApiSuccess(String url) async {
     final normalized = _trimTrailingSlash(url);
     _apiFailures.remove(normalized);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_lastApiKey, normalized);
+    if (normalized.isEmpty || normalized == _lastPersistedApiUrl) return;
+    _lastPersistedApiUrl = normalized;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_lastApiKey, normalized);
+    } catch (e) {
+      _lastPersistedApiUrl = null;
+      debugPrint('[Endpoint] Persist last API url failed: $e');
+    }
   }
 
   Future<void> markWsSuccess(String url) async {
     final normalized = _trimTrailingSlash(url);
     _wsFailures.remove(normalized);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_lastWsKey, normalized);
+    if (normalized.isEmpty || normalized == _lastPersistedWsUrl) return;
+    _lastPersistedWsUrl = normalized;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_lastWsKey, normalized);
+    } catch (e) {
+      _lastPersistedWsUrl = null;
+      debugPrint('[Endpoint] Persist last WS url failed: $e');
+    }
   }
 
   Future<bool> _switchApiEndpoint({required String excludeUrl}) async {
     final next = _chooseNext(_config.apiEndpoints, _apiServerUrl, excludeUrl);
     if (next == null || next.url == _apiServerUrl) return false;
     _apiServerUrl = next.url;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_lastApiKey, next.url);
+    _lastPersistedApiUrl = next.url;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_lastApiKey, next.url);
+    } catch (e) {
+      _lastPersistedApiUrl = null;
+      debugPrint('[Endpoint] Persist switched API url failed: $e');
+    }
     _notifyChanged();
     debugPrint('[Endpoint] API switched to ${next.url}');
     return true;
@@ -375,8 +397,14 @@ class EndpointManager {
     final next = _chooseNext(_config.wsEndpoints, _wsUrl, excludeUrl);
     if (next == null || next.url == _wsUrl) return false;
     _wsUrl = next.url;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_lastWsKey, next.url);
+    _lastPersistedWsUrl = next.url;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_lastWsKey, next.url);
+    } catch (e) {
+      _lastPersistedWsUrl = null;
+      debugPrint('[Endpoint] Persist switched WS url failed: $e');
+    }
     _notifyChanged();
     debugPrint('[Endpoint] WS switched to ${next.url}');
     return true;
@@ -429,6 +457,12 @@ class EndpointManager {
     final prefs = await SharedPreferences.getInstance();
     final lastApi = _trimTrailingSlash(prefs.getString(_lastApiKey) ?? '');
     final lastWs = _trimTrailingSlash(prefs.getString(_lastWsKey) ?? '');
+    if (lastApi.isNotEmpty) {
+      _lastPersistedApiUrl = lastApi;
+    }
+    if (lastWs.isNotEmpty) {
+      _lastPersistedWsUrl = lastWs;
+    }
     if (lastApi.isNotEmpty &&
         _containsEndpoint(_config.apiEndpoints, lastApi)) {
       _apiServerUrl = lastApi;

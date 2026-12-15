@@ -1,6 +1,7 @@
 // 文件用途：实现 Android、iOS 和桌面端的应用启动与原生服务初始化。
 // 核心逻辑：实现 bootstrap 的原生平台分支，封装系统权限或文件能力，并保持跨平台调用契约一致。
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -115,6 +116,47 @@ void _configureReleaseLogging() {
   }
 }
 
+@visibleForTesting
+Future<bool> repairCorruptedPreferencesFileInDir(String dirPath) async {
+  final file = File('$dirPath${Platform.pathSeparator}shared_preferences.json');
+  try {
+    if (!await file.exists()) return false;
+    final raw = await file.readAsString();
+    if (raw.trim().isEmpty) {
+      await file.delete();
+      debugPrint('[Main] Removed empty shared_preferences.json');
+      return true;
+    }
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) {
+      await file.delete();
+      debugPrint('[Main] Removed non-map shared_preferences.json');
+      return true;
+    }
+    return false;
+  } catch (e) {
+    debugPrint(
+      '[Main] Corrupted shared_preferences.json detected ($e); deleting to self-heal',
+    );
+    try {
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {}
+    return true;
+  }
+}
+
+Future<void> _repairDesktopPreferencesIfNeeded() async {
+  if (!(Platform.isWindows || Platform.isLinux)) return;
+  try {
+    final supportDir = await getApplicationSupportDirectory();
+    await repairCorruptedPreferencesFileInDir(supportDir.path);
+  } catch (e) {
+    debugPrint('[Main] Desktop preferences self-heal check failed: $e');
+  }
+}
+
 Future<void> _cleanStaleIsarLock(String dirPath) async {
   try {
     final lockFile = File('$dirPath/default.isar.lock');
@@ -221,6 +263,11 @@ Future<void> bootstrapApp() async {
     return true;
   };
 
+  // Windows/Linux 的 SharedPreferences 落盘为单个 JSON 文件；旧版本崩溃或并发写入
+  // 可能导致文件损坏，进而在后续每次启动时卡死在「初始化失败」。在任何插件读取之前
+  // 先自检并清理损坏文件，让新版本安装后可直接自愈。
+  await _repairDesktopPreferencesIfNeeded();
+
   try {
     // 本地数据库是原生端聊天缓存的权威持久层，必须在 Provider 树创建前完成注入。
     final isarSpan = PerformanceTraceService.start('isar_open');
@@ -229,8 +276,9 @@ Future<void> bootstrapApp() async {
     final dirPath = instanceService.databaseDirectory(baseDir.path);
     final dir = Directory(dirPath);
     await dir.create(recursive: true);
-    // 桌面多实例不能删除另一个进程仍在使用的锁文件。移动端保留旧版异常退出修复。
-    if (!PlatformUtils.isPhysicalDesktop) {
+    // Windows 已在 main.cpp 通过 profile 互斥锁保证同一 profile 仅有一个进程，
+    // 因此与移动端一样可以安全清理异常退出残留的锁文件；其他桌面平台保持保守策略。
+    if (!PlatformUtils.isPhysicalDesktop || Platform.isWindows) {
       await _cleanStaleIsarLock(dir.path);
     }
     _isar = await Isar.open(
@@ -254,8 +302,8 @@ Future<void> bootstrapApp() async {
       final dirPath = DesktopInstanceService.instance.databaseDirectory(
         baseDir.path,
       );
-      // 桌面打开失败可能表示同一 profile 已在另一个进程使用，绝不能删除其数据库。
-      if (PlatformUtils.isPhysicalDesktop) rethrow;
+      // macOS/Linux 无进程级 profile 互斥锁，不盲删数据库；Windows 有互斥锁可安全重建损坏缓存。
+      if (PlatformUtils.isPhysicalDesktop && !Platform.isWindows) rethrow;
       await _deleteIsarFiles(dirPath);
       _isar = await Isar.open(
         [MessageModelSchema, ChatModelSchema, UserModelSchema],

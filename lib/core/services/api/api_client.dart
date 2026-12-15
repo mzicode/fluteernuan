@@ -455,22 +455,25 @@ class ApiClient {
           );
 
           // 并发 401 共用一次刷新；只有服务端明确拒绝刷新凭证才触发登出，
-          // 临时网络失败保留当前会话并把可重试错误交给上层。
+          // 临时网络失败或刷新后的重放失败必须保留当前会话，绝不误踢下线。
           if (_shouldRefreshToken(error)) {
-            try {
-              final newToken = await _refreshTokenWithLock();
-              if (newToken != null) {
-                // 刷新成功，使用新 token 重试原请求
+            final newToken = await _refreshTokenWithLock();
+            if (newToken != null) {
+              try {
                 final retryResponse = await _retryRequest(
                   error.requestOptions,
                   newToken,
                 );
                 return handler.resolve(retryResponse);
+              } on DioException catch (retryError) {
+                debugPrint('[API] Retry after token refresh failed: $retryError');
+                return handler.next(retryError);
+              } catch (e) {
+                debugPrint('[API] Retry after token refresh failed: $e');
+                return handler.next(error);
               }
-            } catch (e) {
-              debugPrint('[API] Retry failed: $e');
             }
-            // 刷新失败，触发登出
+            // 仅当刷新本身被服务端明确 401/403 拒绝时才触发登出
             if (_lastRefreshFailureWasAuth) {
               _triggerLogout();
             } else {
@@ -611,6 +614,7 @@ class ApiClient {
 
       final newToken = _extractToken(response);
       if (newToken != null) {
+        _lastRefreshFailureWasAuth = false;
         _token = newToken;
         await TokenStorage.saveToken(newToken);
         debugPrint('[API] Token refreshed successfully');
@@ -624,15 +628,13 @@ class ApiClient {
       }
 
       debugPrint('[API] Token refresh failed: could not extract token');
-      _lastRefreshFailureWasAuth = true;
+      _lastRefreshFailureWasAuth = false;
       _refreshCompleter!.complete(null);
       return null;
     } on DioException catch (e, stackTrace) {
       final statusCode = e.response?.statusCode;
       _lastRefreshFailureWasAuth = e.type == DioExceptionType.badResponse &&
-          statusCode != null &&
-          statusCode >= 400 &&
-          statusCode < 500;
+          (statusCode == 401 || statusCode == 403);
       debugPrint('[API] Token refresh error: $e');
       debugPrintStack(stackTrace: stackTrace, maxFrames: 5);
       _refreshCompleter!.complete(null);
@@ -1304,6 +1306,7 @@ class TokenStorage {
       .storageKey('token_storage_migration_complete_v2');
   static const bool _smokeTest = bool.fromEnvironment('CUSTOMER_IM_SMOKE_TEST');
   static bool _macKeychainUnavailable = false;
+  static bool _secureStorageUnavailable = false;
 
   // Unsigned macOS integration-test bundles cannot access the Data Protection
   // keychain. Keep this fallback strictly scoped to compile-time smoke builds.
@@ -1313,6 +1316,7 @@ class TokenStorage {
   static bool get _usesPreferencesFallback =>
       _usesPreferencesOnly ||
       _macKeychainUnavailable ||
+      _secureStorageUnavailable ||
       PlatformUtils.isWindows;
 
   static Future<void>? _windowsStoragePreparation;
@@ -1357,16 +1361,25 @@ class TokenStorage {
   }
 
   static bool _enableMacKeychainFallback(Object error) {
-    if (!PlatformUtils.isMacOS || !isMissingKeychainEntitlementError(error)) {
-      return false;
+    if (PlatformUtils.isMacOS && isMissingKeychainEntitlementError(error)) {
+      if (!_macKeychainUnavailable) {
+        debugPrint(
+          '[TokenStorage] macOS keychain entitlement unavailable; '
+          'using local preferences for this internal build',
+        );
+      }
+      _macKeychainUnavailable = true;
+      return true;
     }
-    if (!_macKeychainUnavailable) {
+    // 任意平台安全存储异常（如 Android KeyStore 密钥失效、iOS Keychain 残留损坏）
+    // 都直接降级到 SharedPreferences，绝不阻断初始化或登录。
+    if (!_secureStorageUnavailable) {
       debugPrint(
-        '[TokenStorage] macOS keychain entitlement unavailable; '
-        'using local preferences for this internal build',
+        '[TokenStorage] Secure storage error ($error); '
+        'falling back to SharedPreferences',
       );
     }
-    _macKeychainUnavailable = true;
+    _secureStorageUnavailable = true;
     return true;
   }
 

@@ -110,6 +110,63 @@ void AppendQuotedArgument(std::wstring* command, const wchar_t* argument) {
   *command += L"\"";
 }
 
+struct ExistingWindowSearch {
+  std::wstring self_exe_path;
+  HWND found = nullptr;
+};
+
+BOOL CALLBACK FindOwnFlutterWindowProc(HWND hwnd, LPARAM lparam) {
+  auto* search = reinterpret_cast<ExistingWindowSearch*>(lparam);
+  wchar_t class_name[64] = {};
+  if (::GetClassNameW(hwnd, class_name, 64) == 0 ||
+      wcscmp(class_name, L"FLUTTER_RUNNER_WIN32_WINDOW") != 0) {
+    return TRUE;
+  }
+
+  DWORD pid = 0;
+  ::GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == 0 || pid == ::GetCurrentProcessId()) {
+    return TRUE;
+  }
+
+  HANDLE proc = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (proc != nullptr) {
+    wchar_t other_path[MAX_PATH] = {};
+    DWORD size = MAX_PATH;
+    const BOOL ok = ::QueryFullProcessImageNameW(proc, 0, other_path, &size);
+    ::CloseHandle(proc);
+    if (ok && _wcsicmp(other_path, search->self_exe_path.c_str()) == 0) {
+      search->found = hwnd;
+      return FALSE;
+    }
+  }
+  return TRUE;
+}
+
+bool FocusExistingDefaultWindow() {
+  wchar_t exe_path[MAX_PATH] = {};
+  const DWORD len = ::GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+  HWND existing = nullptr;
+  if (len > 0 && len < MAX_PATH) {
+    ExistingWindowSearch search;
+    search.self_exe_path.assign(exe_path, len);
+    ::EnumWindows(FindOwnFlutterWindowProc, reinterpret_cast<LPARAM>(&search));
+    existing = search.found;
+  }
+  if (existing == nullptr) {
+    existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"暖邻");
+  }
+  if (existing == nullptr) {
+    return false;
+  }
+  ::ShowWindow(existing, SW_SHOW);
+  if (::IsIconic(existing)) {
+    ::ShowWindow(existing, SW_RESTORE);
+  }
+  ::SetForegroundWindow(existing);
+  return true;
+}
+
 bool RelaunchWithNewProfile() {
   wchar_t exe_path[MAX_PATH];
   const DWORD length = ::GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
@@ -179,10 +236,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-  // 同一个 profile 只能有一个进程。默认实例已在运行时，再打开程序就启动一个
-  // 新的 profile，避免两个窗口抢同一份聊天数据库。
+  // 默认实例已在运行时（如最小化到托盘），双击图标应直接唤醒原窗口，
+  // 避免静默打开空白 --profile-id 分身让用户误以为掉号并与原进程抢写配置文件。
+  // 只有显式传入 --profile-id 时才启动多开实例。
+  const std::wstring requested_profile = RequestedProfileId();
   HANDLE profile_mutex = nullptr;
-  if (!AcquireProfileMutex(RequestedProfileId(), &profile_mutex)) {
+  if (!AcquireProfileMutex(requested_profile, &profile_mutex)) {
+    if (requested_profile == L"default" && FocusExistingDefaultWindow()) {
+      ::CoUninitialize();
+      return EXIT_SUCCESS;
+    }
     const bool relaunched = RelaunchWithNewProfile();
     ::CoUninitialize();
     return relaunched ? EXIT_SUCCESS : EXIT_FAILURE;

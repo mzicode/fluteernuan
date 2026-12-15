@@ -20,6 +20,15 @@ import '../offline_message_queue.dart';
 import '../performance_trace_service.dart';
 import 'api_client.dart';
 
+/// 仅当服务端明确返回 401（Token 失效）或 1004（设备被踢/下线）时才判定为认证失效。
+/// 5xx、429、超时、网关错误等临时故障不应触发本地自动登出。
+@visibleForTesting
+bool isDefinitiveAuthRejection(ApiResponse response) {
+  return response.httpStatus == 401 ||
+      response.code == 401 ||
+      response.code == 1004;
+}
+
 String _authText({
   required String zhCN,
   String? zhTW,
@@ -599,51 +608,59 @@ class AuthService extends StateNotifier<AuthState> {
           token: token, // 关键：保存 token 到 state
         );
       } else {
-        // Token 无效（保持原有行为）
-        if (response.code == -1 && await _restoreCachedUser(token)) {
+        // 只有服务端明确返回 401 / 1004 认证失效时才清空登录态；
+        // 5xx / 429 / 网关抖动等临时错误一律保留当前会话，防止误退登。
+        if (isDefinitiveAuthRejection(response)) {
+          await logout(
+            reason: SessionExitReason.tokenExpired,
+            notifyServer: false,
+          );
           return;
         }
-        await logout(
-          reason: SessionExitReason.tokenExpired,
-          notifyServer: false,
-        );
-      }
-    } catch (e) {
-      debugPrint('[Auth] Get user with token failed: $e');
-      // 区分网络异常和其他异常
-      // 网络异常时保持登录状态，等待网络恢复
-      final isNetworkError = e.toString().contains('SocketException') ||
-          e.toString().contains('Connection') ||
-          e.toString().contains('timeout') ||
-          e.toString().contains('网络');
-
-      if (isNetworkError) {
-        if (await _restoreCachedUser(token)) return;
+        if (await _restoreCachedUser(token)) {
+          return;
+        }
         final existingUser = state.user;
         if (existingUser != null) {
-          // 运行期短时断网：保留当前用户态，避免闪退回登录页
           state = state.copyWith(
             status: AuthStatus.authenticated,
             user: existingUser,
             token: token,
           );
         } else {
-          // 冷启动且无法拉取用户信息时，不进入“无用户的已登录态”
           state = state.copyWith(
             status: AuthStatus.unauthenticated,
             token: null,
-            error: _authText(
-              zhCN: '网络异常，请检查网络后重试',
-              zhTW: '網絡異常，請檢查網絡後重試',
-              en: 'Network error. Check your connection and try again.',
-            ),
+            error: response.message.isNotEmpty
+                ? response.message
+                : _authText(
+                    zhCN: '网络异常，请检查网络后重试',
+                    zhTW: '網絡異常，請檢查網絡後重試',
+                    en: 'Network error. Check your connection and try again.',
+                  ),
           );
         }
+      }
+    } catch (e) {
+      debugPrint('[Auth] Get user with token failed: $e');
+      // 任何客户端/网络/TLS/本地存储异常都不应主动清空有效 Token，优先保留已登录状态。
+      if (await _restoreCachedUser(token)) return;
+      final existingUser = state.user;
+      if (existingUser != null) {
+        state = state.copyWith(
+          status: AuthStatus.authenticated,
+          user: existingUser,
+          token: token,
+        );
       } else {
-        // 其他异常（如 token 解析失败）则登出
-        await logout(
-          reason: SessionExitReason.tokenExpired,
-          notifyServer: false,
+        state = state.copyWith(
+          status: AuthStatus.unauthenticated,
+          token: null,
+          error: _authText(
+            zhCN: '网络异常，请检查网络后重试',
+            zhTW: '網絡異常，請檢查網絡後重試',
+            en: 'Network error. Check your connection and try again.',
+          ),
         );
       }
     }
