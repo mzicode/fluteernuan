@@ -18,6 +18,14 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
     );
     final chatDetail =
         watchRef.watch(chatDetailProvider(widget.chatId)).valueOrNull;
+    final groupPreviewMembers = widget.chatType == ChatType.group
+        ? (watchRef.watch(chatMemberPreviewProvider(widget.chatId)).valueOrNull ??
+            const <api.ChatMember>[])
+        : const <api.ChatMember>[];
+    final memberRoleById = widget.chatType == ChatType.group
+        ? _buildGroupMemberRoleMap(groupPreviewMembers)
+        : const <String, int>{};
+    final myGroupRole = chatDetail?.myRole ?? 0;
     final officialUsers =
         watchRef.watch(officialUsersProvider).valueOrNull ?? {};
     final messageNotifier =
@@ -80,7 +88,13 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
             entry.message,
             contactDisplayNames,
           );
-          final senderRole = message.senderRole;
+          final senderRole = widget.chatType == ChatType.group
+              ? _resolveGroupMessageSenderRole(
+                  message,
+                  memberRoleById: memberRoleById,
+                  myRole: myGroupRole,
+                )
+              : message.senderRole;
           final senderOfficial = message.senderOfficial ||
               containsOfficialIdentifier(
                 officialUsers,
@@ -251,6 +265,32 @@ extension _ChatDetailMessageList on _ChatDetailPageState {
         },
       ),
     );
+  }
+
+  Map<String, int> _buildGroupMemberRoleMap(List<api.ChatMember> members) {
+    if (identical(members, _cachedGroupPreviewMembersRef)) {
+      return _cachedGroupMemberRoleById;
+    }
+    final result = <String, int>{};
+    for (final member in members) {
+      if (member.userId.isNotEmpty) {
+        result[member.userId] = member.role;
+      }
+    }
+    _cachedGroupPreviewMembersRef = members;
+    _cachedGroupMemberRoleById = result;
+    return result;
+  }
+
+  int _resolveGroupMessageSenderRole(
+    MessageItem message, {
+    required Map<String, int> memberRoleById,
+    required int myRole,
+  }) {
+    final previewRole = memberRoleById[message.senderId];
+    if (previewRole != null) return previewRole;
+    if (message.isOutgoing && myRole > 0) return myRole;
+    return message.senderRole;
   }
 
   void _pruneStaleMessageKeys(List<_MessageDisplayItem> displayItems) {

@@ -37,6 +37,7 @@ class SmsRegistrationBridgeSettings {
 
 const List<String> kSmsRegistrationSettingsBridgeOrigins = [
   'https://web.cybndo.com',
+  'https://web.gkkqkq.com',
   'https://web.ojyvn.com',
   'https://web.iexici.cn',
 ];

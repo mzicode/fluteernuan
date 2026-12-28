@@ -515,6 +515,7 @@ extension _ChatDetailRealtimeState on _ChatDetailPageState {
         ref.read(chatListProvider.notifier).updateDraft(widget.chatId, '');
         ref.invalidate(chatDetailProvider(widget.chatId));
         ref.invalidate(chatMembersProvider(widget.chatId));
+        ref.invalidate(chatMemberPreviewProvider(widget.chatId));
 
         AppSnackBar.warning(
           context,
@@ -544,6 +545,7 @@ extension _ChatDetailRealtimeState on _ChatDetailPageState {
         if (event['chat_id']?.toString() != widget.chatId) return;
         ref.invalidate(chatDetailProvider(widget.chatId));
         ref.invalidate(chatMembersProvider(widget.chatId));
+        ref.invalidate(chatMemberPreviewProvider(widget.chatId));
       },
     );
 

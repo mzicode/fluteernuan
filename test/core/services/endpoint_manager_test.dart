@@ -25,18 +25,21 @@ void main() {
     expect(config.apiEndpoints.map((entry) => entry.url), [
       'https://im.example.com',
       'https://web.cybndo.com',
+      'https://web.gkkqkq.com',
       'https://web.ojyvn.com',
       'https://web.iexici.cn',
     ]);
     expect(config.wsEndpoints.map((entry) => entry.url), [
       'wss://im.example.com/api/v1/ws',
       'wss://web.cybndo.com/api/v1/ws',
+      'wss://web.gkkqkq.com/api/v1/ws',
       'wss://web.ojyvn.com/api/v1/ws',
       'wss://web.iexici.cn/api/v1/ws',
     ]);
     expect(config.mediaBaseUrls, [
       'https://media.example.com',
       'https://web.cybndo.com',
+      'https://web.gkkqkq.com',
       'https://web.ojyvn.com',
       'https://web.iexici.cn',
     ]);

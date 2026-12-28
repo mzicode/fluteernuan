@@ -283,6 +283,8 @@ class _ChatDetailPageState extends ConsumerState<ChatDetailPage>
   // 消息列表与联系人显示名缓存，避免每次局部重绘重复遍历全量列表
   List<ContactItem>? _cachedContactsRef;
   Map<String, String> _cachedContactDisplayNames = const {};
+  List<api.ChatMember>? _cachedGroupPreviewMembersRef;
+  Map<String, int> _cachedGroupMemberRoleById = const {};
   List<MessageItem>? _cachedMessagesRef;
   List<MessageItem> _cachedVisibleMessages = const [];
   List<_MessageDisplayItem> _cachedDisplayItems = const [];

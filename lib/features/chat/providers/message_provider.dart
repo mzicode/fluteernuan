@@ -3487,27 +3487,53 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
     }
   }
 
-  void _markMessageAsRevokedBy(String msgId, String? revokerId) {
-    if (!mounted) return;
-    state = state.map((msg) {
-      if (msg.id == msgId) {
-        return msg.copyWith(
-          isDeleted: true,
-          content: _messageProviderText(
-            zhCN: '此消息已撤回',
-            zhTW: '此訊息已撤回',
-            en: 'This message was revoked',
-          ),
-          revokedBy: revokerId,
-        );
-      }
-      return msg;
-    }).toList();
+  void _persistRevokedMessage(String msgId) {
     _rememberCurrentWindow();
     unawaited(_addToDeletedMessages(msgId));
-    unawaited(_saveMessagesToLocal(
-      state.where((message) => message.id == msgId).toList(),
-    ));
+    final revokedList =
+        state.where((message) => message.id == msgId).toList(growable: false);
+    if (revokedList.isNotEmpty) {
+      unawaited(_saveMessagesToLocal(revokedList));
+    }
+  }
+
+  void _markMessageAsRevokedBy(
+    String msgId,
+    String? revokerId, {
+    bool persist = true,
+  }) {
+    if (!mounted) return;
+    final existingIndex = state.indexWhere((msg) => msg.id == msgId);
+    if (existingIndex < 0) {
+      if (persist && !(_cachedDeletedIds?.contains(msgId) ?? false)) {
+        unawaited(_addToDeletedMessages(msgId));
+      }
+      return;
+    }
+    final existing = state[existingIndex];
+    final alreadyRevoked = existing.isDeleted &&
+        (revokerId == null || existing.revokedBy == revokerId);
+    if (alreadyRevoked) {
+      if (persist && !(_cachedDeletedIds?.contains(msgId) ?? false)) {
+        _persistRevokedMessage(msgId);
+      }
+      return;
+    }
+
+    final next = List<MessageItem>.from(state);
+    next[existingIndex] = existing.copyWith(
+      isDeleted: true,
+      content: _messageProviderText(
+        zhCN: '此消息已撤回',
+        zhTW: '此訊息已撤回',
+        en: 'This message was revoked',
+      ),
+      revokedBy: revokerId ?? existing.revokedBy,
+    );
+    state = next;
+    if (persist) {
+      _persistRevokedMessage(msgId);
+    }
   }
 
   void _markMessageAsRevoked(String msgId) =>
@@ -6629,11 +6655,30 @@ class MessageListNotifier extends StateNotifier<List<MessageItem>> {
       return null;
     }
 
+    // 乐观撤回：点击后立即隐藏消息，避免等待服务端大群广播导致体感卡顿；失败时自动回滚。
+    if (localMessage != null && !localMessage.isDeleted) {
+      _markMessageAsRevokedBy(
+        messageId,
+        _currentUserId.isNotEmpty ? _currentUserId : null,
+        persist: false,
+      );
+    }
+
     final response = await _chatService.revokeMessage(chatId, messageId);
 
     if (response.isSuccess) {
       _markMessageAsRevoked(messageId);
       return null;
+    }
+
+    // 撤回失败（如超过时限或无权限）时回滚原消息状态
+    if (mounted && localMessage != null && !localMessage.isDeleted) {
+      final idx = state.indexWhere((msg) => msg.id == messageId);
+      if (idx >= 0) {
+        final rolledBack = List<MessageItem>.from(state);
+        rolledBack[idx] = localMessage;
+        state = rolledBack;
+      }
     }
 
     return _messageServerMessage(

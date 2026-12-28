@@ -72,6 +72,7 @@ void main() {
         uris.map((uri) => uri.origin).toSet(),
         containsAll([
           'https://web.cybndo.com',
+          'https://web.gkkqkq.com',
           'https://web.ojyvn.com',
           'https://web.iexici.cn',
         ]),

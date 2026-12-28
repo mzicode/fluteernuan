@@ -187,6 +187,7 @@ class EndpointManager {
     defaultValue: 'wss://web.cybndo.com/api/v1/ws',
   );
   static const List<String> _emergencyServerUrls = [
+    'https://web.gkkqkq.com',
     'https://web.ojyvn.com',
     'https://web.iexici.cn',
   ];
